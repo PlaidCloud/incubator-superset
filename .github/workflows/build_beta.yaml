@@ -3,6 +3,11 @@ on:
   push:
     branches:
       - beta-*
+
+concurrency:
+  group: build-beta-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-beta:
     name: Beta Deployment
