@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       matrix:
-        python-version: ["previous", "current", "next"]
+        python-version: ["current", "next"]
     env:
       PYTHONPATH: ${{ github.workspace }}
     steps:
