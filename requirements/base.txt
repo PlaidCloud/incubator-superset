@@ -405,7 +405,7 @@ rsa==4.9.1
     # via google-auth
 selenium==4.32.0
     # via apache-superset (pyproject.toml)
-setuptools==80.9.0
+setuptools==84.2.1
     # via
     #   -r requirements/base.in
     #   plaidcloud-rpc
