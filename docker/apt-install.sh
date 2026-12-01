@@ -38,6 +38,9 @@ RESET='\033[0m'
 echo -e "${GREEN}Updating package lists...${RESET}"
 apt-get update -qq
 
+echo -e "${GREEN}Applying security upgrades...${RESET}"
+apt-get upgrade -yqq
+
 echo -e "${GREEN}Installing packages: $@${RESET}"
 apt-get install -yqq --no-install-recommends "$@"
 

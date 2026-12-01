@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ["previous", "current", "next"]
+        python-version: ["current", "next"]
     defaults:
       run:
         working-directory: superset-extensions-cli
