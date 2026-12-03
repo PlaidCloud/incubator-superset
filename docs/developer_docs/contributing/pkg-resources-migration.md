@@ -30,31 +30,11 @@ As of setuptools 81.0.0, the `pkg_resources` API is deprecated and will be remov
 
 ## Current Status
 
-### Superset Codebase
+The Superset codebase does not import `pkg_resources`; entry points use `importlib.metadata` (for example `superset/db_engine_specs/__init__.py`).
 
-The Superset codebase has already migrated away from `pkg_resources` to the modern `importlib.metadata` API:
-
-- `superset/db_engine_specs/__init__.py` - Uses `from importlib.metadata import entry_points`
-- All entry point loading uses the modern API
-
-### Production Dependencies
-
-Some third-party dependencies may still use `pkg_resources`. Monitor your dependency tree for packages that haven't migrated yet.
+setuptools is pinned to a version above 81 (`setuptools>=84.2.1` in `requirements/base.in`, locked in `requirements/base.txt` and `requirements/development.txt`), so `pkg_resources` is no longer guaranteed to be available. Third-party packages that still import it must be upgraded or replaced.
 
 ## Migration Path
-
-### Short-term Solution
-
-Pin setuptools to version 80.x to prevent breaking changes:
-
-```python
-# requirements/base.in
-setuptools<81
-```
-
-This prevents the removal of `pkg_resources` while dependent packages are updated.
-
-### Long-term Solution
 
 Update all dependencies to use `importlib.metadata` instead of `pkg_resources`:
 
@@ -79,13 +59,12 @@ eps = entry_points(group="group_name")
 ## Action Items
 
 ### For Superset Maintainers
-1. The Superset codebase already uses `importlib.metadata`
-2. Monitor third-party dependencies for updates
-3. Update setuptools pin once the ecosystem is ready
+1. Keep the setuptools pin in `requirements/base.in` current; regenerate `requirements/*.txt` together so the lockfiles agree.
+2. If a new dependency fails with `ModuleNotFoundError: No module named 'pkg_resources'`, upgrade or replace it rather than pinning setuptools below 81.
 
 ### For Extension Developers
-1. **Update your packages** to use `importlib.metadata` instead of `pkg_resources`
-2. **Test with setuptools >= 81.0.0** once all packages are migrated
+1. **Update your packages** to use `importlib.metadata` instead of `pkg_resources`.
+2. **Test with setuptools >= 81.0.0**.
 
 ## References
 
