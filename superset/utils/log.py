@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import re
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
@@ -30,11 +31,145 @@ from flask import g, has_request_context, request
 from flask_appbuilder.const import API_URI_RIS_KEY
 from sqlalchemy.exc import SQLAlchemyError
 
+from superset.constants import PASSWORD_MASK
 from superset.extensions import stats_logger_manager
 from superset.utils import json
 from superset.utils.core import get_user_id, LoggerLevel, to_int
 
 logger = logging.getLogger(__name__)
+
+# A key containing any of these (lowercased, "-" read as "_") holds a credential
+_SECRET_KEY_PARTS = (
+    "password",
+    "secret",
+    "private_key",
+    "privatekey",
+    "token",
+    "credentials",
+    "encrypted_extra",
+    "api_key",
+    "authorization",
+    "cookie",
+    "service_account_info",
+    "passwd",
+    "pwd",
+    "apikey",
+)
+# Same shape the one-time logs scrub (sc-39913) looks for, so a record redacted here
+# never matches it: a quoted key, ":" and the start of a JSON value. The key class
+# excludes quotes and backslashes so the scan stays linear on huge strings. A bare
+# number is not a value: counters such as "token_limit": 25000 are not credentials.
+_KEY_IN_TEXT = re.compile(
+    r'"([A-Za-z0-9_.$-]*)\\*"\s*:\s*(\\*"'
+    + re.escape(PASSWORD_MASK)
+    + r'|\\*"|[\[\]{])'
+)
+# Python dict repr; "::" is a Postgres cast, not a key
+_REPR_KEY = re.compile(r"'([A-Za-z0-9_.$-]*)'\s*:(?!:)")
+_TOKEN = re.compile(r'[^\s"]+')
+# no word boundary on purpose: access_token= and client_secret= count
+_KV_SECRET = re.compile(r'(?i)(password|passwd|pwd|secret|token|api[_-]?key)=[^\s&"]+')
+
+
+def _is_secret_key(key: str) -> bool:
+    key = key.lower().replace("-", "_")
+    return any(part in key for part in _SECRET_KEY_PARTS)
+
+
+def _mask_uri(value: str) -> str:
+    # No URL parser: an unencoded "@" or "?" in a password defeats one
+    scheme, sep, rest = value.strip().partition("://")
+    driver = scheme.replace("+", "").replace("_", "").replace("-", "").replace(".", "")
+    if not sep or not driver.isalnum():
+        return PASSWORD_MASK
+    if "@" in rest:
+        userinfo, host = rest.rsplit("@", 1)  # userinfo ends at the LAST "@"
+        if "?" in userinfo:  # that "@" may sit in the query: nothing after :// is safe
+            return scheme + sep + PASSWORD_MASK
+        rest = f"{PASSWORD_MASK}@{host}"
+    base, question, query = rest.partition("?")
+    if question:
+        query = "&".join(
+            f"{part.split('=', 1)[0]}={PASSWORD_MASK}"
+            for part in query.split("&")
+            if part
+        )
+    return scheme + sep + base + question + query
+
+
+def _has_secret_key(text: str) -> bool:
+    return any(
+        _is_secret_key(match.group(1)) and not match.group(2).endswith(PASSWORD_MASK)
+        for match in _KEY_IN_TEXT.finditer(text)
+    ) or any(_is_secret_key(match.group(1)) for match in _REPR_KEY.finditer(text))
+
+
+def _mask_userinfo(match: re.Match[str]) -> str:
+    # str ops per token (first "://" to last "@"), not a backtracking regex
+    token = match.group(0)
+    start, end = token.find("://"), token.rfind("@")
+    if start < 0 or end < start:
+        return token
+    return token[: start + 3] + PASSWORD_MASK + token[end:]
+
+
+def _mask_free_text(value: str) -> str:
+    """Text with no keys to go by (webhook URLs, error messages): mask URI userinfo
+    and key=value secrets."""
+    value = _TOKEN.sub(_mask_userinfo, value)
+    return _KV_SECRET.sub(lambda match: f"{match.group(1)}={PASSWORD_MASK}", value)
+
+
+def _redact_str(value: str, action: str) -> str:
+    """A string carrying JSON is parsed and redacted; any other text holding a
+    secret-shaped key with a value is masked whole."""
+    text = value.strip()
+    if text[:1] in ("{", "[", '"'):
+        try:
+            parsed = json.loads(text)
+        except Exception:  # pylint: disable=broad-except
+            parsed = None
+        if isinstance(parsed, (dict, list, str)):
+            redacted = _redact(parsed, action)
+            # a duplicate key can hide plaintext behind an already-masked last value
+            if redacted != parsed or _has_secret_key(text):
+                value = json.dumps(redacted)
+            return _mask_free_text(value)
+    if _has_secret_key(text):
+        return PASSWORD_MASK
+    return _mask_free_text(value)
+
+
+def _redact(value: Any, action: str) -> Any:
+    if isinstance(value, str):
+        return _redact_str(value, action)
+    if isinstance(value, (list, tuple)):
+        return [_redact(item, action) for item in value]
+    if not isinstance(value, dict):
+        return value
+    redacted = {}
+    for key, item in value.items():
+        lowered = str(key).lower()
+        if _is_secret_key(lowered):
+            # counters such as token_limit are numbers; a credential never is
+            is_number = isinstance(item, (int, float)) or item is None
+            redacted[key] = item if is_number else PASSWORD_MASK
+        elif lowered == "sqlalchemy_uri" and isinstance(item, str):
+            redacted[key] = _mask_uri(item)
+        elif lowered in ("code", "state") and action == "DatabaseRestApi.oauth2":
+            redacted[key] = PASSWORD_MASK
+        else:
+            redacted[key] = _redact(item, action)
+    return redacted
+
+
+def redact_log_payload(value: Any, action: str) -> Any:
+    """Mask credentials in an event-log record before it is written."""
+    try:
+        return _redact(value, action)
+    except Exception:  # pylint: disable=broad-except
+        # e.g. RecursionError on pathological nesting: keep the row, drop its content
+        return {"redaction_failed": PASSWORD_MASK}
 
 
 def collect_request_payload() -> dict[str, Any]:
@@ -235,6 +370,7 @@ class AbstractEventLogger(ABC):
         except Exception:  # pylint: disable=broad-except
             records = [payload]
 
+        records = [redact_log_payload(record, action) for record in records]
         self.log(
             user_id,
             action,
@@ -243,7 +379,7 @@ class AbstractEventLogger(ABC):
             slice_id=slice_id,
             duration_ms=duration_ms,
             referrer=referrer,
-            curated_payload=self.curate_payload(payload),
+            curated_payload=redact_log_payload(self.curate_payload(payload), action),
             curated_form_data=self.curate_form_data(form_data),
             **database_params,
         )
@@ -389,7 +525,7 @@ class DBEventLogger(AbstractEventLogger):
         # If no records but curated_payload exists, use it as a single record
         # This enables MCP middleware logging which passes curated_payload
         if not records and curated_payload:
-            records = [curated_payload]
+            records = [redact_log_payload(curated_payload, action)]
 
         logs = []
         for record in records:
@@ -415,8 +551,8 @@ class DBEventLogger(AbstractEventLogger):
             # Log errors but don't raise - logging failures should not break the
             # application. Common in tests where the session may be in prepared state or
             # db is locked
-            logging.error("DBEventLogger failed to log event(s)")
-            logging.exception(ex)
+            # class name only: SQLAlchemy's message carries the bound parameters
+            logging.error("DBEventLogger failed to log event(s): %s", type(ex).__name__)
             # Rollback to clean up the session state
             try:
                 db.session.rollback()
@@ -450,7 +586,7 @@ class StdOutEventLogger(AbstractEventLogger):
             duration_ms=duration_ms,
             slice_id=slice_id,
             referrer=referrer,
-            curated_payload=curated_payload,
+            curated_payload=redact_log_payload(curated_payload, action),
             curated_form_data=curated_form_data,
             **kwargs,
         )
