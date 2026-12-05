@@ -54,6 +54,13 @@ _SECRET_KEY_PARTS = (
     "passwd",
     "pwd",
     "apikey",
+    "passphrase",
+    "jwt",
+    "bearer",
+    "accountkey",
+    "access_key",
+    "http_auth",
+    "extra_credential",
 )
 # Same shape the one-time logs scrub (sc-39913) looks for, so a record redacted here
 # never matches it: a quoted key, ":" and the start of a JSON value. The key class
@@ -68,7 +75,12 @@ _KEY_IN_TEXT = re.compile(
 _REPR_KEY = re.compile(r"'([A-Za-z0-9_.$-]*)'\s*:(?!:)")
 _TOKEN = re.compile(r'[^\s"]+')
 # no word boundary on purpose: access_token= and client_secret= count
-_KV_SECRET = re.compile(r'(?i)(password|passwd|pwd|secret|token|api[_-]?key)=[^\s&"]+')
+_KV_SECRET = re.compile(
+    r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key"
+    r'|access[_-]?key|accountkey|signature)=[^\s&"]+'
+)
+# header values such as ["Authorization", "Bearer <token>"] carry no key
+_BEARER = re.compile(r'(?i)(bearer)\s+[^\s"\\]+')
 
 
 def _is_secret_key(key: str) -> bool:
@@ -117,7 +129,8 @@ def _mask_free_text(value: str) -> str:
     """Text with no keys to go by (webhook URLs, error messages): mask URI userinfo
     and key=value secrets."""
     value = _TOKEN.sub(_mask_userinfo, value)
-    return _KV_SECRET.sub(lambda match: f"{match.group(1)}={PASSWORD_MASK}", value)
+    value = _KV_SECRET.sub(lambda match: f"{match.group(1)}={PASSWORD_MASK}", value)
+    return _BEARER.sub(lambda match: f"{match.group(1)} {PASSWORD_MASK}", value)
 
 
 def _redact_str(value: str, action: str) -> str:
@@ -167,8 +180,9 @@ def redact_log_payload(value: Any, action: str) -> Any:
     """Mask credentials in an event-log record before it is written."""
     try:
         return _redact(value, action)
-    except Exception:  # pylint: disable=broad-except
+    except Exception as ex:  # pylint: disable=broad-except
         # e.g. RecursionError on pathological nesting: keep the row, drop its content
+        logger.warning("Event log redaction failed (%s): %s", action, type(ex).__name__)
         return {"redaction_failed": PASSWORD_MASK}
 
 

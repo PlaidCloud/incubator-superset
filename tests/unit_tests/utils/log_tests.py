@@ -1094,6 +1094,114 @@ CORPUS = [
         },
         {},
     ),
+    (
+        "SA trino extra_credential pair list",
+        "DatabaseRestApi.put",
+        {
+            "method": "PUT",
+            "path": "/api/v1/database/9",
+            "json": {
+                "extra": J(
+                    {
+                        "engine_params": {
+                            "connect_args": {
+                                "extra_credential": [["KEEP_k", f"{S}t"]],
+                                "http_scheme": "KEEP_https",
+                            }
+                        }
+                    }
+                )
+            },
+        },
+        {},
+    ),
+    (
+        "SA databricks http_headers pair list with Bearer",
+        "DatabaseRestApi.put",
+        {
+            "method": "PUT",
+            "path": "/api/v1/database/9",
+            "json": {
+                "extra": J(
+                    {
+                        "engine_params": {
+                            "connect_args": {
+                                "http_headers": [["Authorization", f"Bearer {S}b"]],
+                                "http_path": "KEEP_p",
+                            }
+                        }
+                    }
+                )
+            },
+        },
+        {},
+    ),
+    (
+        "SA passphrase and http_auth in connect_args",
+        "DatabaseRestApi.put",
+        {
+            "method": "PUT",
+            "path": "/api/v1/database/9",
+            "json": {
+                "extra": J(
+                    {
+                        "engine_params": {
+                            "connect_args": {
+                                "passphrase": f"{S}p",
+                                "http_auth": f"elastic:{S}h",
+                                "pwd": f"{S}w",
+                                "host": "KEEP_h",
+                            }
+                        }
+                    }
+                )
+            },
+        },
+        {},
+    ),
+    (
+        "SA report webhook presigned URL access_key and signature",
+        "ReportScheduleRestApi.post",
+        {
+            "method": "POST",
+            "path": "/api/v1/report/",
+            "json": {
+                "name": "KEEP_n",
+                "recipients": [
+                    {
+                        "type": "Webhook",
+                        "recipient_config_json": {
+                            "target": f"https://KEEP_host/x?access_key={S}a&signature={S}s"
+                        },
+                    }
+                ],
+            },
+        },
+        {},
+    ),
+    (
+        "SA free text inside a JSON string",
+        "DatabaseRestApi.put",
+        {
+            "method": "PUT",
+            "path": "/api/v1/database/9",
+            "json": {"extra": J({"note": f"dsn=db://u:{S}f@KEEP_dsnhost/x"})},
+        },
+        {},
+    ),
+    (
+        "SA CTRL prose with the words basic and bearer",
+        "SqlLabRestApi.get_results",
+        {
+            "method": "POST",
+            "path": "/api/v1/sqllab/execute/",
+            "json": {
+                "database_id": 5,
+                "sql": "select KEEP_c from plans where tier = 'KEEP_basic' -- bearer\n",
+            },
+        },
+        {},
+    ),
 ]
 
 # Values the redactor drops on purpose: a non-credential export token, URI parts
@@ -1116,6 +1224,7 @@ ACCEPTED_LOSSES = {
     },
     "R2 CTRL Jinja SQL with dict literal naming token": {"KEEP_col", "KEEP_fmt"},
     "R2 extra as Python dict repr (synthetic)": {"KEEP_p"},
+    "SA trino extra_credential pair list": {"KEEP_k"},
 }
 
 
@@ -1233,3 +1342,10 @@ def test_numeric_counters_under_secret_shaped_keys_survive() -> None:
         "estimated_tokens": 51234,
         "token": PASSWORD_MASK,
     }
+
+
+def test_failed_redaction_drops_the_record_content() -> None:
+    nested: Any = f"{S}deep"
+    for _ in range(5000):
+        nested = {"k": nested}
+    assert redact_log_payload(nested, "any") == {"redaction_failed": PASSWORD_MASK}
