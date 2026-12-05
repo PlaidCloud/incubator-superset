@@ -15,11 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from typing import Any
+
 import pytest
 from pytest_mock import MockerFixture
 
 from superset.connectors.sqla.utils import (
     get_columns_description,
+    get_physical_table_metadata,
     get_virtual_table_metadata,
 )
 from superset.exceptions import SupersetSecurityException
@@ -137,3 +140,45 @@ def test_get_virtual_table_metadata_multiple(mocker: MockerFixture) -> None:
     with pytest.raises(SupersetSecurityException) as excinfo:
         get_virtual_table_metadata(dataset)
     assert str(excinfo.value) == "Only single queries supported"
+
+
+def _metric_view_database(mocker: MockerFixture) -> Any:
+    from sqlalchemy import types
+    from sqlalchemy.engine.default import DefaultDialect
+
+    from superset.db_engine_specs.base import BaseEngineSpec
+
+    database = mocker.MagicMock()
+    database.db_engine_spec = BaseEngineSpec
+    database.get_dialect.return_value = DefaultDialect()
+    database.get_extra.return_value = {}
+    database.get_columns.side_effect = lambda table: [
+        {"column_name": "region", "name": "region", "type": types.String()},
+        {
+            "column_name": "m",
+            "name": "m",
+            "type": types.BigInteger(),
+            "metric": {"metric_name": "m", "expression": "MEASURE(`m`)"},
+        },
+    ]
+    return database
+
+
+def test_physical_table_metadata_drops_measures(mocker: MockerFixture) -> None:
+    """
+    A column carrying a metric (a metric view's measure) is not a dataset column:
+    no caller (Sync columns, the add-dataset preview) gets it unless it asks.
+    """
+    from superset.sql.parse import Table
+
+    database = _metric_view_database(mocker)
+    table = Table("mv", "s", "c")
+
+    assert [
+        col["column_name"]
+        for col in get_physical_table_metadata(database, table, False)
+    ] == ["region"]
+    assert [
+        col["column_name"]
+        for col in get_physical_table_metadata(database, table, False, measures=True)
+    ] == ["region", "m"]
