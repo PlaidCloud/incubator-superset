@@ -67,9 +67,11 @@ _SECRET_KEY_PARTS = (
 # excludes quotes and backslashes so the scan stays linear on huge strings. A bare
 # number is not a value: counters such as "token_limit": 25000 are not credentials.
 _KEY_IN_TEXT = re.compile(
-    r'"([A-Za-z0-9_.$-]*)\\*"\s*:\s*(\\*"'
+    # the value start is a lookahead: in '"a": "password": "x"' the second key begins
+    # at the quote that opens the first key's value
+    r'"([A-Za-z0-9_.$-]*)\\*"\s*:\s*(?=(\\*"'
     + re.escape(PASSWORD_MASK)
-    + r'|\\*"|[\[\]{])'
+    + r'|\\*"|[\[\]{]))'
 )
 # Python dict repr; "::" is a Postgres cast, not a key
 _REPR_KEY = re.compile(r"'([A-Za-z0-9_.$-]*)'\s*:(?!:)")

@@ -1202,6 +1202,28 @@ CORPUS = [
         },
         {},
     ),
+    (
+        "DR error text with back-to-back quoted keys",
+        "DatabaseRestApi.post",
+        {
+            "method": "POST",
+            "path": "/api/v1/database/",
+            "json": {
+                "note": f'Invalid value "a": "password": "{S}e"',
+                "database_name": "KEEP_n",
+            },
+        },
+        {},
+    ),
+    (
+        "DR CTRL MCP payload with URL and kv text as dict keys",
+        "mcp_tool_call",
+        {"method": "POST", "path": "/mcp"},
+        {
+            "tool": "KEEP_tool",
+            "counts": {"https://u@example.com/KEEP_x": 1, "token=KEEP_abc": 2},
+        },
+    ),
 ]
 
 # Values the redactor drops on purpose: a non-credential export token, URI parts
