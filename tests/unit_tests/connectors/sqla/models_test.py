@@ -1027,3 +1027,90 @@ def test_owners_data_includes_email(mocker: MockerFixture) -> None:
         "id": 1,
         "email": "john@example.com",
     }
+
+
+def _metric_view_table(mocker: MockerFixture, measure: str) -> SqlaTable:
+    """A metric view whose measure comes from database.get_columns."""
+    from sqlalchemy import types
+    from sqlalchemy.engine.default import DefaultDialect
+
+    from superset.db_engine_specs.base import BaseEngineSpec
+
+    database = mocker.MagicMock()
+    database.db_engine_spec = BaseEngineSpec
+    database.get_dialect.return_value = DefaultDialect()
+    database.get_extra.return_value = {}
+    database.get_columns.side_effect = lambda table: [
+        {"column_name": "region", "name": "region", "type": types.String()},
+        {
+            "column_name": measure,
+            "name": measure,
+            "type": types.BigInteger(),
+            "metric": {
+                "metric_name": measure,
+                "expression": f"MEASURE(`{measure}`)",
+            },
+        },
+    ]
+    database.get_metrics.return_value = [
+        {"metric_name": "count", "verbose_name": "COUNT(*)", "expression": "COUNT(*)"}
+    ]
+    table = SqlaTable(table_name="mv", database=database)
+    mocker.patch("superset.connectors.sqla.models.db.session")
+    mocker.patch(
+        "superset.connectors.sqla.models.config", {"SQLA_TABLE_MUTATOR": lambda x: None}
+    )
+    return table
+
+
+def test_fetch_metadata_metric_view_measures_are_metrics(mocker: MockerFixture) -> None:
+    """A column carrying a metric (a metric view's measure) is added as that metric."""
+    table = _metric_view_table(mocker, "Total Revenue")
+
+    result = table.fetch_metadata()
+
+    assert result.added == ["region"]
+    assert [c.column_name for c in table.columns] == ["region"]
+    assert sorted((m.metric_name, m.expression) for m in table.metrics) == [
+        ("Total Revenue", "MEASURE(`Total Revenue`)"),
+        ("count", "COUNT(*)"),
+    ]
+
+
+@pytest.mark.parametrize("name", ["count", "Count"])
+def test_fetch_metadata_measure_named_count_replaces_count_star(
+    mocker: MockerFixture, name: str
+) -> None:
+    """Metric names are unique per dataset: the measure wins over COUNT(*)."""
+    table = _metric_view_table(mocker, name)
+
+    table.fetch_metadata()
+
+    assert [(m.metric_name, m.expression) for m in table.metrics] == [
+        (name, f"MEASURE(`{name}`)")
+    ]
+
+
+def test_sync_columns_never_adds_a_measure(mocker: MockerFixture) -> None:
+    """Sync columns from source reads external_metadata(): a measure is no column."""
+    from sqlalchemy import types
+    from sqlalchemy.engine.default import DefaultDialect
+
+    from superset.db_engine_specs.base import BaseEngineSpec
+
+    database = mocker.MagicMock()
+    database.db_engine_spec = BaseEngineSpec
+    database.get_dialect.return_value = DefaultDialect()
+    database.get_extra.return_value = {}
+    database.get_columns.return_value = [
+        {"column_name": "region", "name": "region", "type": types.String()},
+        {
+            "column_name": "m",
+            "name": "m",
+            "type": types.BigInteger(),
+            "metric": {"metric_name": "m", "expression": "MEASURE(`m`)"},
+        },
+    ]
+    table = SqlaTable(table_name="mv", database=database)
+
+    assert [c["column_name"] for c in table.external_metadata()] == ["region"]
