@@ -30,8 +30,10 @@ from flask import current_app as app
 from flask_babel import gettext as __
 from marshmallow import fields, Schema
 from marshmallow.validate import Range
-from sqlalchemy import types
+from sqlalchemy import event, types
+from sqlalchemy.engine import Engine
 from sqlalchemy.engine.default import DefaultDialect
+from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.engine.url import URL
 
@@ -44,6 +46,8 @@ from superset.db_engine_specs.base import (
 )
 from superset.db_engine_specs.hive import HiveEngineSpec
 from superset.errors import ErrorLevel, SupersetError, SupersetErrorType
+from superset.sql.parse import SQLScript, Table
+from superset.superset_typing import ResultSetColumnType
 from superset.utils import json
 from superset.utils.core import QuerySource
 from superset.utils.network import is_hostname_valid, is_port_open
@@ -113,6 +117,20 @@ def monkeypatch_dialect() -> None:
         pass
 
 
+def quote(*parts: str | None) -> str:
+    """Backtick-quote and dot-join identifier parts, escaping embedded backticks."""
+    return ".".join("`" + str(part).replace("`", "``") + "`" for part in parts)
+
+
+def escape_identifier(_preparer: Any, value: str) -> str:
+    """
+    databricks-sqlalchemy 1.x quotes with backticks but leaves escape_quote at
+    '"', so a backtick inside a label (a metric-view measure "a`b") is emitted
+    unescaped.
+    """
+    return value.replace("`", "``")
+
+
 def monkeypatch_dialect_identifier_quoting() -> None:
     """
     databricks-sqlalchemy 1.x builds DESCRIBE/SHOW statements with unquoted
@@ -122,9 +140,6 @@ def monkeypatch_dialect_identifier_quoting() -> None:
         # Only the 1.x layout has this module; 2.x moved it to .base and quotes itself.
         from databricks.sqlalchemy.dialect import DatabricksDialect
         from sqlalchemy.exc import DatabaseError
-
-        def quote(*parts: str | None) -> str:
-            return ".".join("`" + str(part).replace("`", "``") + "`" for part in parts)
 
         def has_table(
             self: Any,
@@ -171,6 +186,113 @@ def monkeypatch_dialect_identifier_quoting() -> None:
 
     except ImportError:
         pass
+
+    try:
+        from databricks.sqlalchemy.dialect.base import DatabricksIdentifierPreparer
+
+        DatabricksIdentifierPreparer._escape_identifier = escape_identifier
+    except ImportError:
+        pass
+
+
+def monkeypatch_dialect_measure_columns() -> None:
+    """
+    databricks-sqlalchemy 1.x get_columns keeps only the first word of TYPE_NAME,
+    so it drops the " measure" suffix the connector puts on a metric view's
+    measures. Same single cursor.columns() call and output as 1.x, plus
+    ``is_measure`` and the measure's comment.
+    """
+    try:
+        from databricks.sqlalchemy.dialect import (
+            DatabricksDate,
+            DatabricksDecimal,
+            DatabricksDialect,
+            DatabricksTimestamp,
+        )
+    except ImportError:
+        return
+
+    type_map = {
+        "boolean": types.Boolean,
+        "smallint": types.SmallInteger,
+        "int": types.Integer,
+        "bigint": types.BigInteger,
+        "float": types.Float,
+        "double": types.Float,
+        "string": types.String,
+        "varchar": types.String,
+        "char": types.String,
+        "binary": types.String,
+        "array": types.String,
+        "map": types.String,
+        "struct": types.String,
+        "uniontype": types.String,
+        "decimal": DatabricksDecimal,
+        "timestamp": DatabricksTimestamp,
+        "date": DatabricksDate,
+    }
+
+    def get_columns(
+        self: Any,
+        connection: Any,
+        table_name: str,
+        schema: str | None = None,
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        with self.get_connection_cursor(connection) as cur:
+            rows = cur.columns(
+                catalog_name=self.catalog,
+                schema_name=schema or self.schema,
+                table_name=table_name,
+            ).fetchall()
+        columns = []
+        for row in rows:
+            column = {
+                "name": row.COLUMN_NAME,
+                "type": type_map[re.split(r"\W", row.TYPE_NAME, maxsplit=1)[0].lower()],
+                "nullable": bool(row.NULLABLE),
+                "default": row.COLUMN_DEF,
+                "autoincrement": row.IS_AUTO_INCREMENT != "NO",
+            }
+            if row.TYPE_NAME.endswith(" measure"):
+                column.update(is_measure=True, comment=row.REMARKS or None)
+            columns.append(column)
+        return columns
+
+    DatabricksDialect.get_columns = get_columns
+
+
+# (server_hostname, http_path) whose runtime refused enable_metric_view_metadata
+METRIC_VIEW_METADATA_UNSUPPORTED: set[tuple[Any, Any]] = set()
+
+
+def connect_with_metric_view_metadata(
+    dialect: Any, conn_rec: Any, cargs: Any, cparams: dict[str, Any]
+) -> Any:
+    """
+    enable_metric_view_metadata is a session conf, and a runtime that does not
+    know it refuses the whole session (CONFIG_NOT_AVAILABLE). Connect without it
+    there (its metric views then read as plain views, as before) and skip it for
+    that warehouse from then on.
+    """
+    if not cparams.get("enable_metric_view_metadata"):
+        return None
+    server = (cparams.get("server_hostname"), cparams.get("http_path"))
+    if server not in METRIC_VIEW_METADATA_UNSUPPORTED:
+        try:
+            return dialect.dbapi.connect(*cargs, **cparams)
+        except dialect.dbapi.Error as ex:
+            if "metricview" not in str(ex):
+                raise
+            METRIC_VIEW_METADATA_UNSUPPORTED.add(server)
+    del cparams["enable_metric_view_metadata"]
+    # the connector writes the conf into the caller's session_configuration
+    # (connect_args from the database's extra), so drop it there too
+    if session_configuration := cparams.get("session_configuration"):
+        session_configuration.pop(
+            "spark.sql.thriftserver.metadata.metricview.enabled", None
+        )
+    return None
 
 
 class DatabricksBaseSchema(Schema):
@@ -500,6 +622,9 @@ class DatabricksDynamicBaseEngineSpec(BasicParametersMixin, DatabricksBaseEngine
         # is deprecated.
         connect_args.pop("_user_agent_entry", None)
         connect_args["user_agent_entry"] = user_agent
+        # cursor.columns() then types a metric view's measure "<type> measure"
+        # (monkeypatch_dialect_measure_columns), at no extra round trip.
+        connect_args["enable_metric_view_metadata"] = True
 
         # trim whitespace from http_path to avoid databricks errors on connecting
         if http_path := connect_args.get("http_path"):
@@ -517,6 +642,72 @@ class DatabricksDynamicBaseEngineSpec(BasicParametersMixin, DatabricksBaseEngine
         return super().get_table_names(
             database, inspector, schema
         ) - cls.get_view_names(database, inspector, schema)
+
+    @classmethod
+    def get_columns(
+        cls,
+        inspector: Inspector,
+        table: Table,
+        options: dict[str, Any] | None = None,
+    ) -> list[ResultSetColumnType]:
+        """
+        A metric view's measure only evaluates inside MEASURE(): it carries the
+        metric datasets add in place of a column (fetch_metadata), and SQL Lab
+        previews it with MEASURE() (select_star).
+        """
+        columns = super().get_columns(inspector, table, options)
+        for column in columns:
+            if column.pop("is_measure", False):  # type: ignore[typeddict-item]
+                name = column["column_name"]
+                column["metric"] = {
+                    "metric_name": name,
+                    "expression": f"MEASURE({quote(name)})",
+                    "description": column.get("comment"),
+                }
+        return columns
+
+    @classmethod
+    def select_star(  # pylint: disable=too-many-arguments
+        cls,
+        database: Database,
+        table: Table,
+        dialect: Dialect,
+        limit: int = 100,
+        show_cols: bool = False,
+        indent: bool = True,
+        latest_partition: bool = True,
+        cols: list[ResultSetColumnType] | None = None,
+    ) -> str:
+        """
+        A metric view rejects SELECT *: preview its dimensions and MEASURE()s,
+        read from the columns the caller (or, like base, this call) fetched.
+        """
+        if not cls.supports_cross_catalog_queries:
+            table = Table(table.table, table.schema, None)
+        if (show_cols or latest_partition) and not cols:
+            cols = database.get_columns(table)
+        if not any("metric" in col for col in cols or []):
+            return super().select_star(
+                database,
+                table,
+                dialect,
+                limit,
+                show_cols,
+                indent,
+                latest_partition,
+                cols,
+            )
+        fields = ", ".join(
+            f"{col['metric']['expression']} AS {quote(col['column_name'])}"
+            if "metric" in col
+            else quote(col["column_name"])
+            for col in cols  # type: ignore[union-attr]
+        )
+        sql = (
+            f"SELECT {fields} FROM {cls.quote_table(table, dialect)} "  # noqa: S608
+            f"GROUP BY ALL LIMIT {limit}"
+        )
+        return SQLScript(sql, engine=cls.engine).format() if indent else sql
 
     @classmethod
     def extract_errors(
@@ -976,3 +1167,6 @@ class DatabricksPythonConnectorEngineSpec(DatabricksDynamicBaseEngineSpec):
 # TODO: remove once we've upgraded to SQLAlchemy>=2.0 and databricks-sql-python>=3.x
 monkeypatch_dialect()
 monkeypatch_dialect_identifier_quoting()
+monkeypatch_dialect_measure_columns()
+# after the dialect's own do_connect listener (imported above), which edits cparams
+event.listen(Engine, "do_connect", connect_with_metric_view_metadata)

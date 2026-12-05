@@ -23,9 +23,11 @@ from unittest.mock import Mock
 import pytest
 from flask import current_app
 from pytest_mock import MockerFixture
+from sqlalchemy import types
 
 from superset.db_engine_specs.databricks import DatabricksNativeEngineSpec
 from superset.errors import ErrorLevel, SupersetError, SupersetErrorType
+from superset.sql.parse import Table
 from superset.utils import json
 from tests.unit_tests.db_engine_specs.utils import assert_convert_dttm
 from tests.unit_tests.fixtures.common import dttm  # noqa: F401
@@ -160,6 +162,7 @@ def test_get_extra_params(mocker: MockerFixture) -> None:
             "connect_args": {
                 "http_headers": [("User-Agent", _user_agent())],
                 "user_agent_entry": _user_agent(),
+                "enable_metric_view_metadata": True,
             }
         }
     }
@@ -186,6 +189,7 @@ def test_get_extra_params(mocker: MockerFixture) -> None:
                     ("User-Agent", _user_agent()),
                 ],
                 "user_agent_entry": _user_agent(),
+                "enable_metric_view_metadata": True,
                 "foo": "bar",
             }
         }
@@ -208,6 +212,7 @@ def test_get_extra_params(mocker: MockerFixture) -> None:
             "connect_args": {
                 "http_headers": [("User-Agent", _user_agent())],
                 "user_agent_entry": _user_agent(),
+                "enable_metric_view_metadata": True,
                 "http_path": "/some_path_here_with_whitespace",
             }
         }
@@ -578,3 +583,501 @@ def test_identifier_quoting_is_applied_on_import() -> None:
 
     module = DatabricksDialect.has_table.__module__
     assert module == "superset.db_engine_specs.databricks"
+
+
+# --- Unity Catalog metric views -------------------------------------------------
+
+
+def _row(name: str, type_name: str, remarks: str | None = None) -> Any:
+    return Mock(
+        COLUMN_NAME=name,
+        TYPE_NAME=type_name,
+        NULLABLE=1,
+        COLUMN_DEF=None,
+        IS_AUTO_INCREMENT="NO",
+        REMARKS=remarks,
+    )
+
+
+def test_dialect_get_columns_marks_measures(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Runs without databricks-sqlalchemy: a stub module stands in for the 1.x dialect.
+    One cursor.columns() call; measures keep the bit and their comment.
+    """
+    import sys
+    import types as pytypes
+
+    from superset.db_engine_specs.databricks import (
+        monkeypatch_dialect_measure_columns,
+    )
+
+    stub = pytypes.ModuleType("databricks.sqlalchemy.dialect")
+    for name in ("DatabricksDate", "DatabricksDecimal", "DatabricksTimestamp"):
+        setattr(stub, name, type(name, (), {}))
+
+    class DatabricksDialect:
+        catalog = "c"
+        schema = "default"
+
+    stub.DatabricksDialect = DatabricksDialect  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "databricks.sqlalchemy.dialect", stub)
+    monkeypatch_dialect_measure_columns()
+
+    dialect = DatabricksDialect()
+    cursor = mocker.MagicMock()
+    cursor.columns.return_value.fetchall.return_value = [
+        _row("region", "STRING", "a dimension comment"),
+        _row("Amount", "DECIMAL(18,2) measure", "Sum of revenue"),
+        _row("Order Count", "BIGINT measure"),
+    ]
+    get_connection_cursor = mocker.MagicMock()
+    get_connection_cursor.return_value.__enter__.return_value = cursor
+    dialect.get_connection_cursor = get_connection_cursor  # type: ignore[attr-defined]
+
+    columns = dialect.get_columns(None, "mv", schema="s")  # type: ignore[attr-defined]
+
+    cursor.columns.assert_called_once_with(
+        catalog_name="c", schema_name="s", table_name="mv"
+    )
+    base = {"nullable": True, "default": None, "autoincrement": False}
+    assert columns == [
+        {"name": "region", "type": types.String, **base},
+        {
+            "name": "Amount",
+            "type": stub.DatabricksDecimal,
+            **base,
+            "is_measure": True,
+            "comment": "Sum of revenue",
+        },
+        {
+            "name": "Order Count",
+            "type": types.BigInteger,
+            **base,
+            "is_measure": True,
+            "comment": None,
+        },
+    ]
+
+
+def test_real_dialect_get_columns_marks_measures(mocker: MockerFixture) -> None:
+    """The patched databricks-sqlalchemy 1.0.5 dialect, fed cursor.columns() rows."""
+    pytest.importorskip("databricks.sqlalchemy.dialect")
+    from databricks.sqlalchemy.dialect import DatabricksDecimal, DatabricksDialect
+    from sqlalchemy.engine.url import make_url
+
+    import superset.db_engine_specs.databricks  # noqa: F401
+
+    dialect = DatabricksDialect()
+    dialect.create_connect_args(make_url("databricks://token:x@h?catalog=c&schema=s"))
+    cursor = mocker.MagicMock()
+    cursor.columns.return_value.fetchall.return_value = [
+        _row("region", "STRING", "a dimension comment"),
+        _row("Amount", "DECIMAL(18,2) measure", "Sum of revenue"),
+    ]
+    mocker.patch.object(dialect, "get_connection_cursor")
+    dialect.get_connection_cursor.return_value.__enter__.return_value = cursor
+
+    columns = dialect.get_columns(None, "mv")
+
+    # 1.0.5's own output for a plain column, untouched
+    base = {"nullable": True, "default": None, "autoincrement": False}
+    assert columns == [
+        {"name": "region", "type": types.String, **base},
+        {
+            "name": "Amount",
+            "type": DatabricksDecimal,
+            **base,
+            "is_measure": True,
+            "comment": "Sum of revenue",
+        },
+    ]
+    assert cursor.columns.call_args_list == [
+        mocker.call(catalog_name="c", schema_name="s", table_name="mv")
+    ]
+
+
+MV_COLUMNS = [
+    {"name": "region", "type": types.String(), "nullable": True},
+    {
+        "name": "Total Revenue",
+        "type": types.BigInteger(),
+        "nullable": True,
+        "is_measure": True,
+        "comment": "Sum of revenue",
+    },
+]
+
+
+def _inspector(mocker: MockerFixture, columns: list[dict[str, Any]]) -> Any:
+    inspector = mocker.MagicMock()
+    inspector.get_columns.return_value = [dict(column) for column in columns]
+    return inspector
+
+
+def test_get_columns_measure_carries_metric(mocker: MockerFixture) -> None:
+    from superset.db_engine_specs.databricks import DatabricksPythonConnectorEngineSpec
+
+    inspector = _inspector(mocker, MV_COLUMNS)
+    columns = DatabricksPythonConnectorEngineSpec.get_columns(
+        inspector, Table("mv", "s", "c")
+    )
+
+    assert [(c["column_name"], c.get("metric")) for c in columns] == [
+        ("region", None),
+        (
+            "Total Revenue",
+            {
+                "metric_name": "Total Revenue",
+                "expression": "MEASURE(`Total Revenue`)",
+                "description": "Sum of revenue",
+            },
+        ),
+    ]
+    assert not any("is_measure" in c for c in columns)
+
+
+def test_get_columns_regular_table_unchanged(mocker: MockerFixture) -> None:
+    from superset.db_engine_specs.base import BaseEngineSpec
+    from superset.db_engine_specs.databricks import DatabricksPythonConnectorEngineSpec
+
+    table_columns = [MV_COLUMNS[0], {"name": "revenue", "type": types.Integer()}]
+    table = Table("t", "s", "c")
+
+    assert DatabricksPythonConnectorEngineSpec.get_columns(
+        _inspector(mocker, table_columns), table
+    ) == BaseEngineSpec.get_columns(_inspector(mocker, table_columns), table)
+
+
+def test_measure_with_backtick_is_escaped(mocker: MockerFixture) -> None:
+    from superset.db_engine_specs.databricks import DatabricksPythonConnectorEngineSpec
+
+    inspector = _inspector(
+        mocker, [{"name": "a`b", "type": types.BigInteger(), "is_measure": True}]
+    )
+    (column,) = DatabricksPythonConnectorEngineSpec.get_columns(
+        inspector, Table("mv", "s", "c")
+    )
+
+    assert column["metric"]["expression"] == "MEASURE(`a``b`)"
+
+
+def _mv_cols(mocker: MockerFixture) -> list[Any]:
+    from superset.db_engine_specs.databricks import DatabricksPythonConnectorEngineSpec
+
+    return DatabricksPythonConnectorEngineSpec.get_columns(
+        _inspector(mocker, MV_COLUMNS), Table("mv", "s", "c")
+    )
+
+
+@pytest.mark.parametrize(
+    "spec_name, source",
+    [
+        ("DatabricksPythonConnectorEngineSpec", "s.mv"),
+        ("DatabricksNativeEngineSpec", "c.s.mv"),
+    ],
+)
+def test_select_star_metric_view(
+    mocker: MockerFixture, spec_name: str, source: str
+) -> None:
+    """SQL Lab passes the columns it fetched: no second lookup."""
+    from sqlalchemy.engine.default import DefaultDialect
+
+    from superset.db_engine_specs import databricks
+
+    database = mocker.MagicMock()
+    sql = getattr(databricks, spec_name).select_star(
+        database,
+        Table("mv", "s", "c"),
+        DefaultDialect(),
+        limit=100,
+        show_cols=True,
+        indent=False,
+        cols=_mv_cols(mocker),
+    )
+
+    assert sql == (
+        "SELECT `region`, MEASURE(`Total Revenue`) AS `Total Revenue` "  # noqa: S608
+        f"FROM {source} GROUP BY ALL LIMIT 100"
+    )
+    database.get_columns.assert_not_called()
+
+
+def test_select_star_api_fetches_columns_once(mocker: MockerFixture) -> None:
+    """/select_star (latest_partition, no cols) fetches columns once, as base does."""
+    from sqlalchemy.engine.default import DefaultDialect
+
+    from superset.db_engine_specs.base import BaseEngineSpec
+    from superset.db_engine_specs.databricks import DatabricksPythonConnectorEngineSpec
+
+    ours, base = mocker.MagicMock(), mocker.MagicMock()
+    ours.get_columns.return_value = _mv_cols(mocker)
+    base.get_columns.return_value = _mv_cols(mocker)
+
+    sql = DatabricksPythonConnectorEngineSpec.select_star(
+        ours, Table("mv", "s", "c"), DefaultDialect(), indent=False
+    )
+    BaseEngineSpec.select_star(base, Table("mv", "s", None), DefaultDialect())
+
+    assert sql == (
+        "SELECT `region`, MEASURE(`Total Revenue`) AS `Total Revenue` "
+        "FROM s.mv GROUP BY ALL LIMIT 100"
+    )
+    assert ours.get_columns.call_args_list == base.get_columns.call_args_list
+
+
+@pytest.mark.parametrize("show_cols, latest_partition", [(False, False), (True, True)])
+def test_select_star_regular_table_is_base(
+    mocker: MockerFixture, show_cols: bool, latest_partition: bool
+) -> None:
+    """A table without measures gets base's SQL from the same single lookup."""
+    from sqlalchemy.engine.default import DefaultDialect
+
+    from superset.db_engine_specs.base import BaseEngineSpec
+    from superset.db_engine_specs.databricks import DatabricksPythonConnectorEngineSpec
+
+    def database() -> Any:
+        database = mocker.MagicMock()
+        database.get_columns.return_value = [
+            {"column_name": "region", "name": "region", "type": types.String()}
+        ]
+        database.compile_sqla_query = lambda qry, *a: str(
+            qry.compile(
+                dialect=DefaultDialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        return database
+
+    ours, base = database(), database()
+    args = (
+        Table("t", "s", "c"),
+        DefaultDialect(),
+        100,
+        show_cols,
+        False,
+        latest_partition,
+    )
+
+    assert DatabricksPythonConnectorEngineSpec.select_star(ours, *args) == (
+        BaseEngineSpec.select_star(base, Table("t", "s", None), *args[1:])
+    )
+    assert ours.get_columns.call_args_list == base.get_columns.call_args_list
+
+
+def test_escape_identifier_doubles_backticks() -> None:
+    """Runs without databricks-sqlalchemy: a preparer configured like 1.x's."""
+    from sqlalchemy.engine.default import DefaultDialect
+    from sqlalchemy.sql.compiler import IdentifierPreparer
+
+    from superset.db_engine_specs.databricks import escape_identifier
+
+    class BacktickPreparer(IdentifierPreparer):
+        def __init__(self, dialect: Any) -> None:
+            super().__init__(dialect, initial_quote="`")
+
+    assert BacktickPreparer(DefaultDialect()).quote_identifier("a`b") == "`a`b`"
+    BacktickPreparer._escape_identifier = escape_identifier
+    assert BacktickPreparer(DefaultDialect()).quote_identifier("a`b") == "`a``b`"
+
+
+def test_identifier_preparer_escapes_backticks() -> None:
+    pytest.importorskip("databricks.sqlalchemy.dialect")
+    from databricks.sqlalchemy.dialect import DatabricksDialect
+    from databricks.sqlalchemy.dialect.base import DatabricksIdentifierPreparer
+
+    import superset.db_engine_specs.databricks  # noqa: F401
+
+    preparer = DatabricksIdentifierPreparer(DatabricksDialect())
+    assert preparer.quote_identifier("a`b") == "`a``b`"
+
+
+def test_connect_without_metric_view_metadata_on_older_runtime(
+    mocker: MockerFixture,
+) -> None:
+    """
+    A runtime that does not know the conf refuses the session: connect without
+    it, and skip it for that warehouse afterwards (one refused attempt in all).
+    """
+    from superset.db_engine_specs import databricks
+
+    class Error(Exception):
+        pass
+
+    refused = []
+
+    def refuse(**cparams: Any) -> None:
+        # like the connector: the conf goes into the caller's session_configuration
+        conf = cparams.setdefault("session_configuration", {})
+        conf["spark.sql.thriftserver.metadata.metricview.enabled"] = "true"
+        refused.append(cparams["http_path"])
+        raise Error(
+            "[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION] Configuration "
+            "spark.sql.thriftserver.metadata.metricview.enabled is not available."
+        )
+
+    dialect = mocker.MagicMock()
+    dialect.dbapi.Error = Error
+    dialect.dbapi.connect.side_effect = refuse
+    mocker.patch.object(databricks, "METRIC_VIEW_METADATA_UNSUPPORTED", set())
+
+    def connect() -> tuple[Any, dict[str, Any]]:
+        cparams = {
+            "server_hostname": "h",
+            "http_path": "/p",
+            "session_configuration": {"ANSI_MODE": "true"},
+            "enable_metric_view_metadata": True,
+        }
+        return (
+            databricks.connect_with_metric_view_metadata(dialect, None, [], cparams),
+            cparams,
+        )
+
+    # None: SQLAlchemy then connects with the remaining cparams, conf removed
+    plain = {
+        "server_hostname": "h",
+        "http_path": "/p",
+        "session_configuration": {"ANSI_MODE": "true"},
+    }
+    assert connect() == (None, plain)
+    assert connect() == (None, plain)
+    assert refused == ["/p"]
+
+
+def test_metric_view_metadata_skipped_per_warehouse(mocker: MockerFixture) -> None:
+    """Two warehouses on one host: only the one that refused goes without the flag."""
+    from superset.db_engine_specs import databricks
+
+    class Error(Exception):
+        pass
+
+    def connect(**cparams: Any) -> Any:
+        if cparams["http_path"] == "/old":
+            raise Error("Configuration ...metricview.enabled is not available.")
+        return cparams
+
+    dialect = mocker.MagicMock()
+    dialect.dbapi.Error = Error
+    dialect.dbapi.connect.side_effect = connect
+    mocker.patch.object(databricks, "METRIC_VIEW_METADATA_UNSUPPORTED", set())
+
+    def flag_sent(http_path: str) -> bool:
+        cparams = {
+            "server_hostname": "h",
+            "http_path": http_path,
+            "enable_metric_view_metadata": True,
+        }
+        opened = databricks.connect_with_metric_view_metadata(
+            dialect, None, [], cparams
+        )
+        return opened is not None and opened["enable_metric_view_metadata"]
+
+    assert [flag_sent(p) for p in ("/old", "/new", "/old", "/new")] == [
+        False,
+        True,
+        False,
+        True,
+    ]
+
+
+def test_fallback_reconnects_without_conf_through_real_connector(
+    mocker: MockerFixture,
+) -> None:
+    """
+    The real connector and dialect, a database extra with session_configuration,
+    and a runtime that refuses the conf at OpenSession: the retry must not carry it.
+    """
+    pytest.importorskip("databricks.sqlalchemy")
+    import databricks.sql.exc
+    import databricks.sql.session
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    from superset.db_engine_specs import databricks as spec
+
+    conf = "spark.sql.thriftserver.metadata.metricview.enabled"
+    opened = []
+
+    class SessionOpenedError(Exception):
+        pass
+
+    def open_session(session: Any) -> None:
+        sent = dict(session.session_configuration or {})
+        if conf in sent:
+            raise databricks.sql.exc.DatabaseError(
+                f"[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION] Configuration {conf} "
+                "is not available."
+            )
+        opened.append(sent)
+        raise SessionOpenedError  # stop before any network
+
+    mocker.patch.object(databricks.sql.session.Session, "open", open_session)
+    mocker.patch.object(spec, "METRIC_VIEW_METADATA_UNSUPPORTED", set())
+    engine = create_engine(
+        "databricks://token:x@h.example.com?http_path=/sql/1.0/warehouses/w",
+        poolclass=NullPool,
+        connect_args={
+            "enable_metric_view_metadata": True,
+            "enable_telemetry": False,
+            "session_configuration": {"ANSI_MODE": "true"},
+        },
+    )
+
+    for _ in range(2):
+        with pytest.raises(SessionOpenedError):
+            engine.raw_connection()
+
+    assert opened == [{"ANSI_MODE": "true"}] * 2
+
+
+def test_connect_listener_runs_after_the_dialect_listener() -> None:
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import Engine
+
+    from superset.db_engine_specs.databricks import connect_with_metric_view_metadata
+
+    assert event.contains(Engine, "do_connect", connect_with_metric_view_metadata)
+
+    pytest.importorskip("databricks.sqlalchemy")
+    from databricks.sqlalchemy.dialect import receive_do_connect
+
+    listeners = list(create_engine("databricks://h").dialect.dispatch.do_connect)
+    assert listeners.index(receive_do_connect) < listeners.index(
+        connect_with_metric_view_metadata
+    )
+
+
+def test_connect_with_metric_view_metadata(mocker: MockerFixture) -> None:
+    from superset.db_engine_specs import databricks
+
+    dialect = mocker.MagicMock()
+    mocker.patch.object(databricks, "METRIC_VIEW_METADATA_UNSUPPORTED", set())
+    cparams = {
+        "server_hostname": "h",
+        "http_path": "/p",
+        "enable_metric_view_metadata": True,
+    }
+
+    connection = databricks.connect_with_metric_view_metadata(
+        dialect, None, [], cparams
+    )
+
+    assert connection is dialect.dbapi.connect.return_value
+    assert dialect.dbapi.connect.call_args.kwargs["enable_metric_view_metadata"]
+
+
+def test_connect_other_errors_propagate(mocker: MockerFixture) -> None:
+    from superset.db_engine_specs import databricks
+
+    class Error(Exception):
+        pass
+
+    dialect = mocker.MagicMock()
+    dialect.dbapi.Error = Error
+    dialect.dbapi.connect.side_effect = Error("[CONFIG_NOT_AVAILABLE] foo.bar")
+    mocker.patch.object(databricks, "METRIC_VIEW_METADATA_UNSUPPORTED", set())
+
+    with pytest.raises(Error):
+        databricks.connect_with_metric_view_metadata(
+            dialect, None, [], {"enable_metric_view_metadata": True}
+        )

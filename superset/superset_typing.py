@@ -91,6 +91,8 @@ class ResultSetColumnType(TypedDict):
     max_length: NotRequired[Any]
 
     query_as: NotRequired[Any]
+    # a source column that only evaluates as this metric (a metric view's measure)
+    metric: NotRequired[Any]
 
 
 CacheConfig: TypeAlias = dict[str, Any]
