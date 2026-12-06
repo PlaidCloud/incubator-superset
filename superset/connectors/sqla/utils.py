@@ -51,8 +51,15 @@ def get_physical_table_metadata(
     database: Database,
     table: Table,
     normalize_columns: bool,
+    measures: bool = False,
 ) -> list[ResultSetColumnType]:
-    """Use SQLAlchemy inspector to get table metadata"""
+    """
+    Use SQLAlchemy inspector to get table metadata.
+
+    A column carrying a metric (a Databricks metric view's measure) only
+    evaluates as that metric, so it is not a dataset column: it is dropped
+    unless ``measures`` (fetch_metadata, which adds the metric instead).
+    """
     db_engine_spec = database.db_engine_spec
     db_dialect = database.get_dialect()
 
@@ -93,7 +100,7 @@ def get_physical_table_metadata(
                     "is_dttm": None,
                 }
             )
-    return cols
+    return cols if measures else [col for col in cols if "metric" not in col]
 
 
 def get_virtual_table_metadata(dataset: SqlaTable) -> list[ResultSetColumnType]:

@@ -45,6 +45,7 @@ class TestDatabricksDbEngineSpec(SupersetTestCase):
                 "connect_args": {
                     "user_agent_entry": user_agent,
                     "http_headers": [("User-Agent", user_agent)],
+                    "enable_metric_view_metadata": True,
                 },
             },
             "metadata_cache_timeout": {},

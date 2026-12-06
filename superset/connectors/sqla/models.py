@@ -1436,7 +1436,7 @@ class SqlaTable(
     def sql_url(self) -> str:
         return self.database.sql_url + "?table_name=" + str(self.table_name)
 
-    def external_metadata(self) -> list[ResultSetColumnType]:
+    def external_metadata(self, measures: bool = False) -> list[ResultSetColumnType]:
         # todo(yongjie): create a physical table column type in a separate PR
         if self.sql:
             return get_virtual_table_metadata(dataset=self)
@@ -1444,6 +1444,7 @@ class SqlaTable(
             database=self.database,
             table=Table(self.table_name, self.schema or None, self.catalog),
             normalize_columns=self.normalize_columns,
+            measures=measures,
         )
 
     @property
@@ -1793,7 +1794,14 @@ class SqlaTable(
 
         :return: Tuple with lists of added, removed and modified column names.
         """
-        new_columns = self.external_metadata()
+        source_columns = self.external_metadata(measures=True)
+        new_columns = [col for col in source_columns if "metric" not in col]
+        measures = [
+            SqlMetric(**col["metric"]) for col in source_columns if "metric" in col
+        ]
+        # metric names are unique per dataset: a measure named like a default
+        # metric (COUNT(*) is "count") replaces it
+        names = {measure.metric_name.lower() for measure in measures}
         metrics = [
             SqlMetric(**metric)
             for metric in self.database.get_metrics(
@@ -1803,7 +1811,8 @@ class SqlaTable(
                     self.catalog,
                 )
             )
-        ]
+            if metric["metric_name"].lower() not in names
+        ] + measures
         any_date_col = None
         db_engine_spec = self.db_engine_spec
 
