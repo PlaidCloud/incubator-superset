@@ -201,6 +201,8 @@ class TestDatabaseApi(SupersetTestCase):
             "extra",
             "force_ctas_schema",
             "id",
+            # The PlaidCloud fork publishes sqlalchemy_uri in the list API.
+            "sqlalchemy_uri",
             "uuid",
         ]
 

@@ -418,7 +418,8 @@ class TestDatasetApi(SupersetTestCase):
             "template_params": None,
             "uid": ANY,
             "datasource_name": "energy_usage",
-            "name": f"{get_example_default_schema()}.energy_usage",
+            # The PlaidCloud fork's SqlaTable.name is the bare table name, no schema.
+            "name": "energy_usage",
             "column_formats": {},
             "granularity_sqla": [],
             "time_grain_sqla": ANY,
