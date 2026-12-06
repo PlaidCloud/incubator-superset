@@ -225,7 +225,6 @@ def load_configs(
                     prefix,
                     exc.messages,
                 )
-                logger.debug("Config content that failed validation: %s", config)
                 exc.messages = {file_name: exc.messages}
                 exceptions.append(exc)
 

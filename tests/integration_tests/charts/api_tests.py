@@ -38,7 +38,6 @@ from superset.models.slice import Slice
 from superset.reports.models import ReportSchedule, ReportScheduleType
 from superset.tags.models import ObjectType, Tag, TaggedObject, TagType
 from superset.utils import json
-from superset.utils.core import get_example_default_schema
 from tests.integration_tests.base_api_tests import ApiOwnersTestCaseMixin
 from tests.integration_tests.base_tests import SupersetTestCase
 from tests.integration_tests.constants import (
@@ -669,9 +668,6 @@ class TestChartApi(ApiOwnersTestCaseMixin, InsertChartMixin, SupersetTestCase):
         """
         Chart API: Test update
         """
-        schema = get_example_default_schema()
-        full_table_name = f"{schema}.birth_names" if schema else "birth_names"
-
         admin = self.get_user("admin")
         gamma = self.get_user("gamma")
         birth_names_table_id = SupersetTestCase.get_table(name="birth_names").id
@@ -708,7 +704,8 @@ class TestChartApi(ApiOwnersTestCaseMixin, InsertChartMixin, SupersetTestCase):
         assert model.cache_timeout == 1000
         assert model.datasource_id == birth_names_table_id
         assert model.datasource_type == "table"
-        assert model.datasource_name == full_table_name
+        # The PlaidCloud fork's SqlaTable.name is the bare table name, no schema.
+        assert model.datasource_name == "birth_names"
         assert model.certified_by == "Mario Rossi"
         assert model.certification_details == "Edited certification"
         assert model.id in [slice.id for slice in related_dashboard.slices]
