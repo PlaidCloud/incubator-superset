@@ -17,13 +17,16 @@
 
 import uuid
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import flask
 import pytest
+from flask_appbuilder.security.manager import AUTH_DB, AUTH_OAUTH
 from flask_appbuilder.security.sqla.models import User
 from requests.exceptions import HTTPError
 from sqlalchemy.orm.exc import MultipleResultsFound
+from werkzeug.security import generate_password_hash
 
 from plaid.security import call_plaid_rpc, PlaidSecurityManager, PROJECT_ACCESS
 from superset.exceptions import SupersetSecurityException
@@ -670,7 +673,7 @@ def test_no_token_skips_the_push():
 
 def test_returning_user_does_not_push():
     manager = RosterPushManager(
-        existing=SimpleNamespace(is_active=True, roles=["Gamma"])
+        existing=SimpleNamespace(username="returning", is_active=True, roles=["Gamma"])
     )
 
     login(manager)
@@ -684,3 +687,235 @@ def test_failed_registration_does_not_push():
 
     assert login(manager) is None
     assert manager.events == []
+
+
+PASSWORD_USERS = {
+    "admin": "admin@x.io",
+    "alice": "alice@corp.com",
+}
+PASSWORD = "correct-horse"  # noqa: S105
+# One iteration: these tests check who may log in, not hash strength.
+PASSWORD_HASH = generate_password_hash(PASSWORD, method="pbkdf2:sha256:1")
+
+
+@pytest.fixture
+def password_login(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """`auth_user_db` on a tenant-shaped (AUTH_OAUTH) manager, over FAB's own
+    `auth_user_db`, for member rows with a known password. `find_user`
+    is faked as plaid's resolves a name: by username, exact case before a
+    case-insensitive match, checking every username before any email."""
+    monkeypatch.setitem(APP.config, "PLAID_RLS_AUTOMATION_USERNAME", "admin")
+    rows: dict[str, SimpleNamespace] = {}
+
+    def add_user(username: str, email: str) -> None:
+        rows[username] = SimpleNamespace(
+            id=len(rows) + 1,
+            username=username,
+            email=email,
+            password=PASSWORD_HASH,
+            is_active=True,
+            login_count=0,
+            fail_login_count=0,
+        )
+
+    def find_user(
+        username: str | None = None, email: str = ""
+    ) -> SimpleNamespace | None:
+        if username:
+            return rows.get(username) or next(
+                (r for r in rows.values() if r.username.lower() == username.lower()),
+                None,
+            )
+        return next(
+            (r for r in rows.values() if r.email.lower() == email.lower()), None
+        )
+
+    for username, email in PASSWORD_USERS.items():
+        add_user(username, email)
+
+    class PasswordLoginManager(StubSecurityManager):
+        auth_type = AUTH_OAUTH
+
+    manager = PasswordLoginManager.__new__(PasswordLoginManager)
+    monkeypatch.setattr(manager, "find_user", find_user)
+    manager.get_first_user = lambda: None
+    manager.update_user = lambda user: None
+
+    def login(username: str, password: str = PASSWORD) -> Any:
+        with APP.app_context():
+            return manager.auth_user_db(username, password)
+
+    def login_stats() -> dict[str, tuple[int, int]]:
+        return {r.username: (r.login_count, r.fail_login_count) for r in rows.values()}
+
+    return SimpleNamespace(
+        login=login,
+        login_stats=login_stats,
+        manager=manager,
+        rows=rows,
+        add_user=add_user,
+    )
+
+
+@pytest.mark.parametrize("username", ["alice", "alice@corp.com", "nobody"])
+def test_password_login_refused_for_sso_and_unknown_users(
+    password_login: SimpleNamespace, username: str
+) -> None:
+    assert password_login.login(username) is None
+    assert password_login.login_stats() == {"admin": (0, 0), "alice": (0, 0)}
+
+
+@pytest.mark.parametrize("username", ["admin", "ADMIN", "Admin", "admin@x.io"])
+def test_automation_user_still_password_logs_in(
+    password_login: SimpleNamespace, username: str
+) -> None:
+    assert password_login.login(username).username == "admin"
+    assert password_login.login(username, "wrong") is None
+    assert password_login.login_stats()["admin"] == (1, 1)
+
+
+def test_password_login_resolving_to_sso_user_is_refused(
+    password_login: SimpleNamespace,
+) -> None:
+    # FAB matches the typed name against emails too: "admin" is bob's email.
+    password_login.rows.clear()
+    password_login.add_user("bob", "admin")
+
+    assert password_login.login("admin") is None
+    assert password_login.login_stats() == {"bob": (0, 0)}
+
+
+def test_password_login_matches_every_username_before_any_email(
+    password_login: SimpleNamespace,
+) -> None:
+    password_login.rows.clear()
+    password_login.add_user("bob", "admin")
+    password_login.add_user("admin", "admin@x.io")
+
+    assert password_login.login("ADMIN").username == "admin"
+
+
+def test_password_login_unchanged_without_sso(password_login: SimpleNamespace) -> None:
+    password_login.manager.auth_type = AUTH_DB
+
+    assert password_login.login("alice").username == "alice"
+    assert password_login.login_stats()["alice"] == (1, 0)
+
+
+def test_password_login_to_sso_user_differing_only_in_case_is_refused(
+    password_login: SimpleNamespace,
+) -> None:
+    # Both rows can exist: the automation `admin` and an SSO `Admin`.
+    password_login.add_user("Admin", "sso-admin@corp.com")
+
+    assert password_login.login("Admin") is None
+    assert password_login.login_stats()["Admin"] == (0, 0)
+    assert password_login.login("admin").username == "admin"
+
+
+@pytest.mark.parametrize(
+    ("auth_type", "user_id", "username", "accepted"),
+    [
+        (AUTH_OAUTH, 7, "admin", True),
+        (AUTH_OAUTH, 7, "alice", False),
+        (AUTH_OAUTH, 7, "Admin", False),
+        (AUTH_OAUTH, 8, "admin", False),  # the token's user was deleted
+        (AUTH_DB, 7, "alice", True),
+    ],
+)
+def test_jwt_honored_on_sso_tenant_only_for_automation_user(
+    password_login: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_type: int,
+    user_id: int,
+    username: str,
+    accepted: bool,
+) -> None:
+    token_user = SimpleNamespace(id=user_id, username=username, is_active=True)
+    manager = password_login.manager
+    manager.auth_type = auth_type
+    monkeypatch.setattr(
+        manager,
+        "get_user_by_id",
+        lambda pk: token_user if pk == 7 else None,
+        raising=False,
+    )
+
+    with APP.app_context():
+        loaded = manager.load_user_jwt({}, {"sub": str(user_id)})
+
+        assert (loaded is token_user) is accepted
+        assert (flask.g.get("user") is token_user) is accepted
+
+
+class OAuthLoginManager(RosterPushManager):
+    def _oauth_calculate_user_roles(self, userinfo: dict[str, Any]) -> list[Any]:
+        self.events.append("role_sync")
+        return []
+
+    def update_user_auth_stat(self, user: Any) -> None:
+        self.events.append("auth_stat")
+
+
+def oauth_login(
+    manager: OAuthLoginManager,
+    userinfo: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    monkeypatch.setitem(APP.config, "PLAID_RLS_AUTOMATION_USERNAME", "admin")
+    with APP.test_request_context():
+        return manager.auth_user_oauth(userinfo)
+
+
+def test_oauth_email_matching_the_automation_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    automation = SimpleNamespace(username="admin", is_active=True, roles=[])
+    manager = OAuthLoginManager(existing=automation)
+
+    userinfo = {"email": "ADMIN@superset.com", "username": "member"}
+    assert oauth_login(manager, userinfo, monkeypatch) is None
+    assert manager.events == []
+
+
+def test_oauth_username_claim_naming_the_automation_account_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = OAuthLoginManager()
+
+    userinfo = {"email": "someone@corp.com", "username": "admin"}
+    assert oauth_login(manager, userinfo, monkeypatch) is None
+    assert manager.events == []
+
+
+def test_oauth_user_differing_only_in_case_still_logs_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    member = SimpleNamespace(username="Admin", is_active=True, roles=["Gamma"])
+    manager = OAuthLoginManager(existing=member)
+
+    userinfo = {"email": "sso-admin@corp.com", "username": "Admin"}
+    assert oauth_login(manager, userinfo, monkeypatch) is member
+    assert manager.events == ["auth_stat"]
+
+
+def test_password_login_refused_when_the_row_changes_mid_login(
+    password_login: SimpleNamespace,
+) -> None:
+    # super() resolves "admin" again; by then it names another row.
+    checked = password_login.manager.find_user
+    calls: list[str | None] = []
+
+    def find_user(
+        username: str | None = None, email: str | None = None
+    ) -> SimpleNamespace | None:
+        calls.append(username or email)
+        if len(calls) > 1:
+            return password_login.rows["alice"]
+        return checked(username=username, email=email)
+
+    password_login.manager.find_user = find_user
+
+    assert password_login.login("admin") is None
+    # FAB already counted the successful login against the row it resolved.
+    assert password_login.login_stats() == {"admin": (0, 0), "alice": (1, 0)}

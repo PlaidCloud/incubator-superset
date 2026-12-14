@@ -273,6 +273,66 @@ class PlaidSecurityManager(SupersetSecurityManager):
             log.info("Updated token for %s - %r", name, token)
             self.appbuilder.sm.set_oauth_session(name, token)
 
+    def auth_user_db(self, username: str, password: str) -> Optional["User"]:
+        """On an SSO tenant only the automation user may sign in with
+        a password. FAB serves `provider: db` login
+        (`POST /api/v1/security/login`) whatever AUTH_TYPE says, so every
+        non-automation password login is refused, whatever the user's password.
+        Under AUTH_OAUTH that endpoint is the only path to here: AuthDBView is
+        registered only under AUTH_DB.
+
+        The user is resolved as FAB resolves it (username, then email) and
+        checked exactly before super() runs, so a login refused by that check
+        never reaches FAB's login-stat update. Exactly, because an SSO user
+        whose name differs from the automation user's only in case resolves to
+        its own row. The later refusal, when super() authenticates a different
+        row, comes after FAB has already updated that row's login stats.
+        """
+        if self.auth_type != AUTH_OAUTH:
+            return super().auth_user_db(username, password)
+        user = self.find_user(username=username) or self.find_user(email=username)
+        if user is None or not rls_guard.matches_automation_username_exactly(
+            user.username
+        ):
+            log.warning(
+                "Refused password login for %r: not the automation user.", username
+            )
+            return None
+        authenticated = super().auth_user_db(username, password)
+        # super() resolves the name again; a row renamed in between must not pass.
+        if authenticated is not None and authenticated.id != user.id:
+            log.warning(
+                "Refused password login for %r: resolved to user id %s, not the "
+                "checked automation user id %s.",
+                username,
+                authenticated.id,
+                user.id,
+            )
+            return None
+        return authenticated
+
+    def load_user_jwt(
+        self, _jwt_header: dict[str, Any], jwt_data: dict[str, Any]
+    ) -> Optional["User"]:
+        """Under AUTH_OAUTH a FAB JWT is honored only for the automation user,
+        so access and refresh tokens an SSO user got by password login before
+        `auth_user_db` refused it stop working; `/api/v1/security/refresh`
+        never calls `auth_user_db`.
+        """
+        # Checked before super(): it assigns g.user to whoever the token names.
+        if self.auth_type == AUTH_OAUTH:
+            user = self.load_user(jwt_data["sub"])
+            if user is None or not rls_guard.matches_automation_username_exactly(
+                user.username
+            ):
+                log.warning(
+                    "Refused JWT for user id %s (%r): not the automation user.",
+                    jwt_data["sub"],
+                    user.username if user else None,
+                )
+                return None
+        return super().load_user_jwt(_jwt_header, jwt_data)
+
     def oauth_user_info(
         self, provider: str, response: Optional[dict[str, Any]] = None
     ) -> Optional[dict[str, Any]]:
@@ -377,7 +437,9 @@ class PlaidSecurityManager(SupersetSecurityManager):
         )
         return users[0] if users else None
 
-    def auth_user_oauth(self, userinfo: dict[str, Any]) -> Optional["User"]:
+    def auth_user_oauth(  # noqa: C901
+        self, userinfo: dict[str, Any]
+    ) -> Optional["User"]:
         """
         Method for authenticating user with OAuth.
         N.B. This is the overridden to use email as the key instead of username
@@ -399,6 +461,13 @@ class PlaidSecurityManager(SupersetSecurityManager):
 
         # Search the DB for this user by email
         user = self.find_user(email=email)
+
+        # The automation account signs in only by password or FAB JWT.
+        if rls_guard.matches_automation_username_exactly(userinfo["username"]) or (
+            user and rls_guard.matches_automation_username_exactly(user.username)
+        ):
+            log.warning("Refused OAuth login for %s: automation account.", email)
+            return None
 
         # If user is not active, go away
         if user and (not user.is_active):
