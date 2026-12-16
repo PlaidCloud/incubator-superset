@@ -151,6 +151,20 @@ jobs:
         with:
           run: |
             setup-postgres
+      - name: Plaid change outbox tests (PostgreSQL)
+        if: steps.check.outputs.python
+        env:
+          SUPERSET_TESTENV: true
+          SUPERSET_SECRET_KEY: not-a-secret
+          PLAID_TEST_POSTGRES_URI: postgresql+psycopg2://superset:superset@127.0.0.1:15432/plaid_outbox_test
+        # Unit tests with the unit job's environment, on their own database: the
+        # integration config and database would otherwise be picked up. The
+        # database is dropped after, as an integration test lists the server's.
+        run: |
+          psql "postgresql://superset:superset@127.0.0.1:15432/superset" -c "CREATE DATABASE plaid_outbox_test"
+          env -u SUPERSET_CONFIG -u SUPERSET__SQLALCHEMY_DATABASE_URI \
+            pytest -v -k on_postgres tests/unit_tests/plaid/test_change_outbox.py
+          psql "postgresql://superset:superset@127.0.0.1:15432/superset" -c "DROP DATABASE plaid_outbox_test"
       - name: Start Celery worker
         if: steps.check.outputs.python
         uses: ./.github/actions/cached-dependencies
