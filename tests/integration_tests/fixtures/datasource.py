@@ -41,7 +41,8 @@ def get_datasource_post() -> dict[str, Any]:
         "description": "Adding a DESCRip",
         "default_endpoint": "",
         "filter_select_enabled": True,
-        "name": f"{schema}.birth_names" if schema else "birth_names",
+        # The PlaidCloud fork's SqlaTable.name is the bare table name, no schema.
+        "name": "birth_names",
         "table_name": "birth_names",
         "datasource_name": "birth_names",
         "type": "table",

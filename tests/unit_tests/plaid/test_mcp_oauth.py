@@ -19,6 +19,9 @@
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
+
+import pytest
 
 from plaid.mcp_oauth import (
     _allowed_client_redirect_uris,
@@ -126,3 +129,71 @@ def test_malformed_config_falls_back_to_defaults() -> None:
     assert _allowed_client_redirect_uris(
         _app(MCP_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS="https://example.com/cb")
     ) == list(DEFAULT_ALLOWED_CLIENT_REDIRECT_URIS)
+
+
+AUTOMATION_ROW = SimpleNamespace(username="admin", email="admin@superset.com")
+MEMBER_ROW = SimpleNamespace(username="Pat Buxton", email="pat@plaidcloud.com")
+
+
+def _resolve(claims: dict[str, str], rows: list[SimpleNamespace]) -> Any:
+    """`plaid_user_resolver` through MCP's JWT-context user lookup, over `rows`."""
+    import flask
+
+    from superset.mcp_service.auth import _resolve_user_from_jwt_context
+
+    def lookup(username: str | None = None, email: str | None = None) -> Any:
+        return next(
+            (
+                row
+                for row in rows
+                if (username and row.username.lower() == username.lower())
+                or (email and row.email.lower() == email.lower())
+            ),
+            None,
+        )
+
+    app = flask.Flask(__name__)
+    app.config["MCP_USER_RESOLVER"] = plaid_user_resolver
+    app.config["PLAID_RLS_AUTOMATION_USERNAME"] = "admin"
+    with (
+        app.app_context(),
+        patch(
+            "fastmcp.server.dependencies.get_access_token",
+            return_value=_token(claims),
+        ),
+        patch(
+            "superset.mcp_service.auth.load_user_with_relationships",
+            side_effect=lookup,
+        ),
+    ):
+        return _resolve_user_from_jwt_context(app)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"email": "ADMIN@superset.com", "preferred_username": "member"},
+        {"preferred_username": "admin"},
+        {"preferred_username": "Admin"},
+    ],
+)
+def test_mcp_token_never_resolves_to_the_automation_account(
+    claims: dict[str, str],
+) -> None:
+    with pytest.raises(ValueError, match="cannot use MCP"):
+        _resolve(claims, [AUTOMATION_ROW, MEMBER_ROW])
+
+
+def test_mcp_token_naming_the_automation_username_is_refused() -> None:
+    # Refused even when the lookup lands on another row.
+    member = SimpleNamespace(username="Admin", email="sso-admin@corp.com")
+
+    with pytest.raises(ValueError, match="cannot use MCP"):
+        _resolve({"preferred_username": "admin"}, [member])
+
+
+def test_mcp_token_still_resolves_a_member() -> None:
+    assert (
+        _resolve({"email": "pat@plaidcloud.com"}, [AUTOMATION_ROW, MEMBER_ROW])
+        is MEMBER_ROW
+    )

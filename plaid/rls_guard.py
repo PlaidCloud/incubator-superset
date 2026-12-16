@@ -282,17 +282,19 @@ def is_automation_principal() -> bool:
     must never be read as "no restriction." Also fails closed on an
     OAuth-derived session regardless of username -- see `_session_is_oauth`.
     """
-    automation_username = current_app.config.get("PLAID_RLS_AUTOMATION_USERNAME")
-    if not automation_username:
-        return False
     if _session_is_oauth():
         return False
     identity = _request_identity()
     # An embedded guest token carries whatever username its minter chose.
     if getattr(identity, "is_guest_user", False):
         return False
-    username = getattr(identity, "username", None)
-    return username is not None and username == automation_username
+    return matches_automation_username_exactly(getattr(identity, "username", None))
+
+
+def matches_automation_username_exactly(username: str | None) -> bool:
+    """False when ``PLAID_RLS_AUTOMATION_USERNAME`` is unset."""
+    automation_username = current_app.config.get("PLAID_RLS_AUTOMATION_USERNAME")
+    return bool(automation_username) and username == automation_username
 
 
 def _is_authenticated() -> bool:
@@ -662,7 +664,7 @@ def _guard_group_user_append(group: "Group", user: "User", initiator: "Event") -
         )
 
 
-def _is_automation_username(username: str | None) -> bool:
+def _matches_automation_username_ignoring_case(username: str | None) -> bool:
     # Case-insensitive: the metadata DB's uniqueness may be, and a lookalike
     # name must not be creatable either.
     automation_username = current_app.config.get("PLAID_RLS_AUTOMATION_USERNAME")
@@ -694,22 +696,22 @@ def _guard_automation_username(
 ) -> None:
     del initiator  # unused -- SQLAlchemy's event signature is fixed
     # Renaming the automation user, or taking its name, are both refused.
-    if _is_automation_username(oldvalue if isinstance(oldvalue, str) else None) or (
-        _is_automation_username(value)
-    ):
+    if _matches_automation_username_ignoring_case(
+        oldvalue if isinstance(oldvalue, str) else None
+    ) or _matches_automation_username_ignoring_case(value):
         _veto_automation_user_write(user, "username")
 
 
 def _guard_automation_user_change(user: "User", *args: Any) -> None:
     """A set (value, oldvalue, initiator) or append/remove (value, initiator) on
     one of the automation user's guarded attributes."""
-    if _is_automation_username(getattr(user, "username", None)):
+    if _matches_automation_username_ignoring_case(getattr(user, "username", None)):
         _veto_automation_user_write(user, args[-1].key)
 
 
 def _guard_automation_user_delete(mapper: Any, connection: Any, user: "User") -> None:
     del mapper, connection  # unused -- SQLAlchemy's event signature is fixed
-    if _is_automation_username(getattr(user, "username", None)):
+    if _matches_automation_username_ignoring_case(getattr(user, "username", None)):
         _veto_automation_user_write(user, "delete")
 
 

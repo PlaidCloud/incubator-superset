@@ -277,6 +277,15 @@ def _resolve_user_from_jwt_context(app: Any) -> User | None:
             f"Ensure the user exists before granting MCP access."
         )
 
+    # PlaidCloud's automation account signs in only by password or FAB JWT,
+    # never through an MCP token. Refuse, without falling through.
+    from plaid.rls_guard import matches_automation_username_exactly
+
+    if matches_automation_username_exactly(
+        username
+    ) or matches_automation_username_exactly(user.username):
+        raise ValueError(f"JWT authenticated user '{username}' cannot use MCP.")
+
     return user
 
 
