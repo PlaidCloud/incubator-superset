@@ -162,8 +162,12 @@ jobs:
         # database is dropped after, as an integration test lists the server's.
         run: |
           psql "postgresql://superset:superset@127.0.0.1:15432/superset" -c "CREATE DATABASE plaid_outbox_test"
+          set -o pipefail
           env -u SUPERSET_CONFIG -u SUPERSET__SQLALCHEMY_DATABASE_URI \
-            pytest -v -k on_postgres tests/unit_tests/plaid/test_change_outbox.py
+            pytest -v -k on_postgres tests/unit_tests/plaid/test_change_outbox.py \
+            | tee "$RUNNER_TEMP/plaid-outbox-pytest.log"
+          # All four must run: a skip would hide a missing database.
+          grep -qE " 4 passed, [0-9]+ deselected in " "$RUNNER_TEMP/plaid-outbox-pytest.log"
           psql "postgresql://superset:superset@127.0.0.1:15432/superset" -c "DROP DATABASE plaid_outbox_test"
       - name: Start Celery worker
         if: steps.check.outputs.python

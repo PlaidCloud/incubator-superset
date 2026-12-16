@@ -508,8 +508,10 @@ def test_dashboard_saved_with_a_chart_moved_to_another_dataset_records_its_proje
     written = len(rows(db.session))
     load(db)
     assert db.dashboard.slices[0].table is db.dataset
-    db.chart.datasource_id = other.id
+    # The dashboard is queued first, so its row cannot rely on the chart's re-sync.
     db.dashboard.dashboard_title = "Moved"
+    db.session.flush()
+    db.chart.datasource_id = other.id
     db.session.commit()
 
     by_kind = {row["kind"]: row for row in rows(db.session)[written:]}

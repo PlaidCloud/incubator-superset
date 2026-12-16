@@ -241,17 +241,18 @@ def _before_flush(session: Session, *_: Any) -> None:
         kind = kinds[type(obj)]
         try:
             with session.connection().begin_nested():
-                pending[(kind, obj.id)] = (obj, _row(obj, kind, "delete"))
+                pending[(kind, obj.id)] = _row(obj, kind, "delete")
                 if kind == "chart":
                     for dashboard in obj.dashboards:
                         pending.setdefault(("dashboard", dashboard.id), dashboard)
         except Exception as exc:  # pylint: disable=broad-except
-            _log_failure("delete of", obj, exc)
+            _log_failure("recording deleted", obj, exc)
 
 
 def _is_dataset_child(obj: Any) -> bool:
     """A dataset's column or metric."""
-    return hasattr(obj, "table") and hasattr(obj, "update_from_object_fields")
+    model = type(obj)  # the class: an instance lookup could load `table`
+    return hasattr(model, "table") and hasattr(model, "update_from_object_fields")
 
 
 def _collect(session: Session, obj: Any, queue_row: Any) -> None:
@@ -293,7 +294,7 @@ def _after_flush(session: Session, _: Any) -> None:
             for obj in objs:
                 _collect(session, obj, queue_row)
     except Exception as exc:  # pylint: disable=broad-except
-        _log_failure("inspection of", obj, exc)
+        _log_failure("inspecting changed", obj, exc)
 
 
 def _refresh_relationships(session: Session, obj: Any, kind: str) -> None:
@@ -327,10 +328,8 @@ def _before_commit(session: Session) -> None:
         # poison the transaction of, the user's save.
         try:
             with connection.begin_nested():
-                if isinstance(item, tuple):
-                    obj, row = item
-                    if sa.inspect(obj).persistent:  # the delete was rolled back
-                        continue
+                if isinstance(item, dict):  # a delete's row, read before the flush
+                    row = item
                 else:
                     _refresh_relationships(session, item, kind)
                     row = _row(item, kind, "upsert")
