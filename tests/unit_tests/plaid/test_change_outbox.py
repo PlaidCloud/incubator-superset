@@ -16,21 +16,22 @@
 # under the License.
 
 
+import os
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from flask import g
 from sqlalchemy import event
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from plaid import change_outbox, rls_guard
 from superset.utils import json
 
 
-@pytest.fixture
-def db(session: Session) -> Iterator[Any]:
+def seeded(session: Session) -> Iterator[Any]:
     """A dashboard with one chart on one dataset, saved before the outbox listens."""
     from superset.connectors.sqla.models import SqlaTable, SqlMetric, TableColumn
     from superset.models.core import Database
@@ -76,13 +77,42 @@ def db(session: Session) -> Iterator[Any]:
         chart=chart,
         dashboard=dashboard,
     )
-    for name, listener in (
-        ("before_flush", change_outbox._before_flush),
-        ("after_flush", change_outbox._after_flush),
-        ("before_commit", change_outbox._before_commit),
-        ("after_transaction_end", change_outbox._after_transaction_end),
-    ):
+    for name, listener in change_outbox.LISTENERS:
         event.remove(Session, name, listener)
+
+
+@pytest.fixture
+def db(session: Session) -> Iterator[Any]:
+    yield from seeded(session)
+
+
+@pytest.fixture
+def pg_db(mocker: Any) -> Iterator[Any]:
+    """`db` on a real Postgres, where a failed statement aborts the transaction.
+    Point PLAID_TEST_POSTGRES_URI at a throwaway database: its schema is wiped."""
+    uri = os.environ.get("PLAID_TEST_POSTGRES_URI")
+    if not uri:
+        pytest.skip("PLAID_TEST_POSTGRES_URI is not set")
+    from superset.models.dashboard import Dashboard
+
+    engine = sa.create_engine(uri)
+    with engine.begin() as connection:
+        connection.execute(sa.text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+        Dashboard.metadata.create_all(connection)  # pylint: disable=no-member
+        connection.execute(  # the editor `seeded` sets, for the changed_by FK
+            sa.text(
+                "INSERT INTO ab_user (id, first_name, last_name, username, email,"
+                " active) VALUES (7, 'Alice', 'A', 'alice', 'alice@example.com', true)"
+            )
+        )
+    session = sessionmaker(bind=engine)()
+    security_session = mocker.patch("superset.security.SupersetSecurityManager.session")
+    security_session.return_value = session
+    security_session.get_bind.return_value = engine
+    mocker.patch("superset.db.session", session)
+    yield from seeded(session)
+    session.close()
+    engine.dispose()
 
 
 def rows(session: Session) -> list[Any]:
@@ -240,19 +270,28 @@ def test_deleting_a_chart_writes_its_dashboards(db: Any) -> None:
 
 
 def test_nested_rollback_keeps_the_outer_changes(db: Any) -> None:
+    from superset.models.slice import Slice
+
     db.dashboard.dashboard_title = "Kept"
     db.session.flush()
     nested = db.session.begin_nested()
     db.dataset.description = "discarded"
+    db.session.add(
+        Slice(
+            slice_name="Never created",
+            datasource_id=db.dataset.id,
+            datasource_type="table",
+            viz_type="table",
+            params="{}",
+        )
+    )
     db.session.flush()
     nested.rollback()
     db.session.commit()
 
-    assert "Kept" in [
-        json.loads(r["state"])["dashboard_title"]
-        for r in rows(db.session)
-        if r["kind"] == "dashboard"
-    ]
+    (row,) = rows(db.session)
+    assert row["kind"] == "dashboard"
+    assert json.loads(row["state"])["dashboard_title"] == "Kept"
 
 
 def test_rolled_back_delete_writes_no_delete_row(db: Any) -> None:
@@ -379,12 +418,11 @@ def test_actor_header_is_kept_for_the_automation_user(app: Any, db: Any) -> None
     automation = SimpleNamespace(
         id=1, email="a@example.com", username="admin", is_authenticated=True
     )
-    with app.test_request_context(headers={change_outbox.ACTOR_HEADER: "x" * 300}):
+    with app.test_request_context():
         g.user = automation
         assert rls_guard.is_automation_principal() is True
-    row = edit_in_request(app, db, automation, "person:42")
-
-    assert row["actor"] == "person:42"
+    assert edit_in_request(app, db, automation, "person:42")["actor"] == "person:42"
+    assert edit_in_request(app, db, automation, "x" * 300)["actor"] == "x" * 255
 
 
 def test_unresolvable_actor_still_writes_the_row(
@@ -428,3 +466,122 @@ def test_dataset_editor_deleting_a_metric_writes_the_row_without_it(db: Any) -> 
     state = json.loads(row["state"])
     assert state["description"] == "edited"
     assert state["metrics"] == []
+
+
+def second_dataset(db: Any) -> Any:
+    """A dataset on another database, i.e. another plaid project."""
+    from superset.connectors.sqla.models import SqlaTable
+    from superset.models.core import Database
+
+    lake = Database(database_name="lake", sqlalchemy_uri="sqlite://")
+    dataset = SqlaTable(table_name="orders", database=lake)
+    db.session.add(dataset)
+    db.session.commit()
+    return dataset
+
+
+def test_changing_a_charts_dataset_records_the_new_dataset_and_project(
+    db: Any,
+) -> None:
+    """UpdateChartCommand loads the chart, which eager-loads `table`, and then
+    sets `datasource_id`; the loaded `table` still points at the old dataset."""
+    from superset.daos.chart import ChartDAO
+
+    other = second_dataset(db)
+    written = len(rows(db.session))
+    chart = ChartDAO.find_by_id(db.chart.id, skip_base_filter=True)
+    assert chart is not None
+    assert chart.table is db.dataset
+    ChartDAO.update(chart, {"datasource_id": other.id})
+    db.session.commit()
+
+    (row,) = rows(db.session)[written:]
+    assert row["kind"] == "chart"
+    assert json.loads(row["state"])["datasource_uuid"] == str(other.uuid)
+    assert json.loads(row["project_ids"]) == [str(other.database.uuid)]
+
+
+def test_dashboard_saved_with_a_chart_moved_to_another_dataset_records_its_project(
+    db: Any,
+) -> None:
+    other = second_dataset(db)
+    written = len(rows(db.session))
+    load(db)
+    assert db.dashboard.slices[0].table is db.dataset
+    db.chart.datasource_id = other.id
+    db.dashboard.dashboard_title = "Moved"
+    db.session.commit()
+
+    by_kind = {row["kind"]: row for row in rows(db.session)[written:]}
+    assert json.loads(by_kind["dashboard"]["project_ids"]) == [str(other.database.uuid)]
+    assert json.loads(by_kind["chart"]["project_ids"]) == [str(other.database.uuid)]
+
+
+def saved_dashboard_titles(db: Any) -> list[str]:
+    """Read on a fresh connection: what the commit really stored."""
+    with db.session.get_bind().connect() as connection:
+        return list(
+            connection.execute(sa.text("SELECT dashboard_title FROM dashboards"))
+            .scalars()
+            .all()
+        )
+
+
+def test_failing_outbox_insert_does_not_fail_the_save_on_postgres(pg_db: Any) -> None:
+    change_outbox.OUTBOX.drop(pg_db.session.get_bind())
+
+    pg_db.dashboard.dashboard_title = "Still saved"
+    pg_db.session.commit()
+
+    assert saved_dashboard_titles(pg_db) == ["Still saved"]
+
+
+def fail_with_a_database_error(db: Any) -> Any:
+    def fail(*_: Any) -> None:
+        db.session.connection().execute(sa.text("SELECT 1 / 0"))
+
+    return fail
+
+
+def test_failing_read_while_collecting_does_not_lose_the_save_on_postgres(
+    pg_db: Any, mocker: Any
+) -> None:
+    mocker.patch.object(
+        change_outbox, "_really_changed", side_effect=fail_with_a_database_error(pg_db)
+    )
+    pg_db.dashboard.dashboard_title = "Still saved"
+    pg_db.session.commit()
+
+    assert saved_dashboard_titles(pg_db) == ["Still saved"]
+
+
+def test_failing_read_of_a_deleted_object_does_not_lose_the_delete_on_postgres(
+    pg_db: Any, mocker: Any
+) -> None:
+    mocker.patch.object(
+        change_outbox, "_row", side_effect=fail_with_a_database_error(pg_db)
+    )
+    pg_db.session.delete(pg_db.dashboard)
+    pg_db.session.commit()
+
+    assert saved_dashboard_titles(pg_db) == []
+
+
+def test_failing_editor_lookup_does_not_lose_the_save_on_postgres(
+    app: Any, pg_db: Any, mocker: Any
+) -> None:
+    mocker.patch.object(
+        rls_guard,
+        "is_automation_principal",
+        side_effect=fail_with_a_database_error(pg_db),
+    )
+    with app.test_request_context():
+        g.user = SimpleNamespace(
+            id=7, email="a@example.com", username="alice", is_authenticated=True
+        )
+        pg_db.dashboard.dashboard_title = "Still saved"
+        pg_db.session.commit()
+
+    assert saved_dashboard_titles(pg_db) == ["Still saved"]
+    (row,) = rows(pg_db.session)
+    assert (row["user_id"], row["actor"]) == (7, None)

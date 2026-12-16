@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Change outbox for plaid's "what changed" feature (sc-41242).
+"""Change outbox for plaid's "what changed" feature.
 
 A commit that really changes a dashboard, chart or dataset writes one
 `plaid_change_outbox` row per touched object, in the same transaction. plaid drains
@@ -36,13 +36,16 @@ from sqlalchemy.orm import Session
 
 from plaid import rls_guard
 from superset.utils import json
+from superset.utils.core import MediumText
 
 logger = logging.getLogger(__name__)
 
 ACTOR_HEADER = "X-Plaid-Actor"
 INFO_KEY = "plaid_change_outbox"
+SNAPSHOT_KEY = "plaid_change_outbox_savepoints"
 
-# The unload color sync rewrites these on every dashboard view; not a user edit.
+# The color sync on dashboard unload rewrites these when the stored colors are
+# stale; not a user edit.
 COLOR_SYNC_KEYS = ("shared_label_colors", "map_label_colors", "color_scheme_domain")
 
 # On Superset's own metadata so Alembic autogenerate never proposes dropping it.
@@ -60,7 +63,7 @@ OUTBOX = sa.Table(
     sa.Column("object_id", sa.Integer, nullable=False),
     sa.Column("object_uuid", sa.String(36), nullable=False),
     sa.Column("op", sa.String(8), nullable=False),
-    sa.Column("state", sa.Text, nullable=False),
+    sa.Column("state", MediumText(), nullable=False),
     sa.Column("changed_on", sa.DateTime),
     sa.Column("user_id", sa.Integer),
     sa.Column("user_email", sa.String(320)),
@@ -70,7 +73,7 @@ OUTBOX = sa.Table(
 )
 
 
-def _kinds() -> dict[type, str]:
+def _kind_by_model() -> dict[type, str]:
     # Imported late: this module is installed from the security manager's
     # __init__, before the models can be imported.
     from superset.connectors.sqla.models import SqlaTable
@@ -80,10 +83,10 @@ def _kinds() -> dict[type, str]:
     return {Dashboard: "dashboard", Slice: "chart", SqlaTable: "dataset"}
 
 
-def _watched(obj: Any, kind: str | None) -> set[str]:
-    """Attributes whose change is a user edit. Everything else (changed_on,
-    thumbnails, backrefs, query_context) is bookkeeping. `kind` is None for a
-    dataset's column or metric."""
+def _watched_attrs(obj: Any, kind: str | None) -> set[str]:
+    """Attributes whose change is a user edit. Everything else (thumbnails,
+    backrefs, query_context, and `changed_on` except on a dataset) is bookkeeping.
+    `kind` is None for a dataset's column or metric."""
     fields = set(obj.export_fields)
     if kind is None:
         return fields
@@ -120,7 +123,7 @@ def _without_color_sync(text: str | None) -> Any:
 
 
 def _really_changed(obj: Any, kind: str | None) -> bool:
-    watched = _watched(obj, kind)
+    watched = _watched_attrs(obj, kind)
     for attr in sa.inspect(obj).attrs:
         history = attr.history
         if attr.key not in watched or not history.has_changes():
@@ -188,95 +191,126 @@ def _row(obj: Any, kind: str, op: str) -> dict[str, Any]:
     }
 
 
-def _who() -> dict[str, Any]:
-    user = getattr(g, "user", None) if has_app_context() else None
-    who = {
-        "user_id": getattr(user, "id", None),
-        "user_email": (getattr(user, "email", None) or "").lower() or None,
-        "username": getattr(user, "username", None),
-        "actor": None,
-    }
-    # Users call Superset REST directly, so only plaid's own automation user may
-    # name the actor. Failing to tell must not lose the row.
+def _attribution_columns(connection: sa.engine.Connection) -> dict[str, Any]:
+    columns: dict[str, Any] = dict.fromkeys(
+        ("user_id", "user_email", "username", "actor")
+    )
+    # An expired g.user reloads and the JWT check may query, so both read in a
+    # savepoint; failing to tell must not lose the row.
     try:
-        if has_request_context() and rls_guard.is_automation_principal():
-            who["actor"] = request.headers.get(ACTOR_HEADER, "")[:255] or None
-    except Exception:  # pylint: disable=broad-except
-        logger.exception("plaid change outbox: actor not resolved")
-    return who
+        with connection.begin_nested():
+            user = getattr(g, "user", None) if has_app_context() else None
+            columns.update(
+                user_id=getattr(user, "id", None),
+                user_email=(getattr(user, "email", None) or "").lower() or None,
+                username=getattr(user, "username", None),
+            )
+            # Users call Superset REST directly, so only plaid's own automation
+            # user may name the actor.
+            if has_request_context() and rls_guard.is_automation_principal():
+                columns["actor"] = request.headers.get(ACTOR_HEADER, "")[:255] or None
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning(
+            "plaid change outbox: editor not resolved (%s)", type(exc).__name__
+        )
+    return columns
+
+
+def _log_failure(action: str, obj: Any, exc: Exception) -> None:
+    """Names the object without reading it: no traceback, SQL parameters or repr,
+    which would carry the object's state and the editor's email."""
+    identity = sa.inspect(obj).identity
+    logger.warning(
+        "plaid change outbox: %s %s %s failed (%s)",
+        action,
+        _kind_by_model().get(type(obj), type(obj).__name__),
+        identity[0] if identity else None,
+        type(exc).__name__,
+    )
 
 
 def _before_flush(session: Session, *_: Any) -> None:
-    """A deleted object is gone after the flush, so its last state is read now."""
-    kinds = _kinds()
+    """A deleted object is gone after the flush, so its last state is read now.
+    Every outbox read runs in a savepoint: on Postgres a failed read outside one
+    would abort the user's transaction, and its COMMIT would silently roll back."""
+    kinds = _kind_by_model()
     pending = session.info.setdefault(INFO_KEY, {})
     for obj in session.deleted:
         if type(obj) not in kinds:
             continue
         kind = kinds[type(obj)]
         try:
-            pending[(kind, obj.id)] = (obj, _row(obj, kind, "delete"))
-            if kind == "chart":
-                for dashboard in obj.dashboards:
-                    pending.setdefault(("dashboard", dashboard.id), dashboard)
-        except Exception:  # pylint: disable=broad-except
-            logger.exception("plaid change outbox: delete of %s %s", kind, obj.id)
+            with session.connection().begin_nested():
+                pending[(kind, obj.id)] = (obj, _row(obj, kind, "delete"))
+                if kind == "chart":
+                    for dashboard in obj.dashboards:
+                        pending.setdefault(("dashboard", dashboard.id), dashboard)
+        except Exception as exc:  # pylint: disable=broad-except
+            _log_failure("delete of", obj, exc)
 
 
-def _is_child(obj: Any) -> bool:
+def _is_dataset_child(obj: Any) -> bool:
     """A dataset's column or metric."""
     return hasattr(obj, "table") and hasattr(obj, "update_from_object_fields")
 
 
-def _membership_changes(chart: Any) -> list[Any]:
-    """Dashboards a chart was added to or removed from, from the chart's side.
-    An unloaded collection has no history (None)."""
-    history = sa.inspect(chart).attrs.dashboards.history
-    return [*(history.added or ()), *(history.deleted or ())]
-
-
-def _collect(session: Session, obj: Any, touch: Any) -> None:
-    kind = _kinds().get(type(obj))
+def _collect(session: Session, obj: Any, queue_row: Any) -> None:
+    kind = _kind_by_model().get(type(obj))
     if obj in session.deleted:
-        if _is_child(obj):
-            touch(obj.table)
-        return
-    if kind is None and not _is_child(obj):
+        if kind is None:
+            queue_row(obj.table)
         return
     if obj in session.new or _really_changed(obj, kind):
-        touch(obj.table if kind is None else obj)
+        queue_row(obj.table if kind is None else obj)
     if kind == "chart":
-        for dashboard in _membership_changes(obj):
-            touch(dashboard)
+        # Dashboards the chart was added to or removed from, from the chart's
+        # side. An unloaded collection has no history (None).
+        history = sa.inspect(obj).attrs.dashboards.history
+        for dashboard in [*(history.added or ()), *(history.deleted or ())]:
+            queue_row(dashboard)
 
 
 def _after_flush(session: Session, _: Any) -> None:
     """Collect objects whose flush really changed them, before SQLAlchemy resets
-    their attribute history. Never lets an outbox error fail the flush."""
-    kinds = _kinds()
+    their attribute history. The reads run in one savepoint (see `_before_flush`)."""
+    kinds = _kind_by_model()
+    objs = [
+        obj
+        for obj in [*session.new, *session.dirty, *session.deleted]
+        if type(obj) in kinds or _is_dataset_child(obj)
+    ]
+    if not objs:
+        return
     pending = session.info.setdefault(INFO_KEY, {})
 
-    def touch(root: Any) -> None:
+    def queue_row(root: Any) -> None:
         if root is not None and root not in session.deleted:
             pending.setdefault((kinds[type(root)], root.id), root)
 
-    for obj in [*session.new, *session.dirty, *session.deleted]:
-        try:
-            _collect(session, obj, touch)
-        except Exception:  # pylint: disable=broad-except
-            logger.exception("plaid change outbox: could not inspect %r", obj)
+    obj = objs[0]
+    try:
+        with session.connection().begin_nested():
+            for obj in objs:
+                _collect(session, obj, queue_row)
+    except Exception as exc:  # pylint: disable=broad-except
+        _log_failure("inspection of", obj, exc)
 
 
-def _refresh_children(session: Session, obj: Any, kind: str) -> None:
+def _refresh_relationships(session: Session, obj: Any, kind: str) -> None:
     """The dataset editor and dashboard import write columns, metrics and
-    dashboard_slices behind the ORM's back, leaving loaded collections stale."""
+    dashboard_slices behind the ORM's back, leaving loaded collections stale.
+    Setting a chart's `datasource_id` does not re-sync its loaded `table` either."""
     if kind == "dataset":
         for child in [*obj.columns, *obj.metrics]:
             if sa.inspect(child).persistent:  # a bulk delete detaches its rows
                 session.expire(child)
         session.expire(obj, ["columns", "metrics"])
-    elif kind == "dashboard":
+        return
+    if kind == "dashboard":
         session.expire(obj, ["slices"])
+    for chart in obj.slices if kind == "dashboard" else [obj]:
+        if getattr(chart.table, "id", None) != chart.datasource_id:
+            session.expire(chart, ["table"])
 
 
 def _before_commit(session: Session) -> None:
@@ -285,12 +319,8 @@ def _before_commit(session: Session) -> None:
     pending = session.info.pop(INFO_KEY, None)
     if not pending:
         return
-    try:
-        who = _who()
-        connection = session.connection()
-    except Exception:  # pylint: disable=broad-except
-        logger.exception("plaid change outbox: no row written")
-        return
+    connection = session.connection()
+    who = _attribution_columns(connection)
     created_at = datetime.now(timezone.utc).replace(tzinfo=None)
     for (kind, object_id), item in pending.items():
         # Each row has its own savepoint: a failure here must never fail, or
@@ -302,30 +332,52 @@ def _before_commit(session: Session) -> None:
                     if sa.inspect(obj).persistent:  # the delete was rolled back
                         continue
                 else:
-                    _refresh_children(session, item, kind)
+                    _refresh_relationships(session, item, kind)
                     row = _row(item, kind, "upsert")
                 connection.execute(
                     OUTBOX.insert().values(**row, **who, created_at=created_at)
                 )
-        except Exception:  # pylint: disable=broad-except
-            logger.exception(
-                "plaid change outbox: row for %s %s not written", kind, object_id
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "plaid change outbox: row for %s %s not written (%s)",
+                kind,
+                object_id,
+                type(exc).__name__,
             )
 
 
+def _after_transaction_create(session: Session, transaction: Any) -> None:
+    if transaction.nested:
+        snapshots = session.info.setdefault(SNAPSHOT_KEY, {})
+        snapshots[transaction] = dict(session.info.get(INFO_KEY, {}))
+
+
+def _after_soft_rollback(session: Session, previous_transaction: Any) -> None:
+    """A rolled-back savepoint drops the changes collected inside it."""
+    snapshot = session.info.get(SNAPSHOT_KEY, {}).pop(previous_transaction, None)
+    if snapshot is not None:
+        session.info[INFO_KEY] = snapshot
+
+
 def _after_transaction_end(session: Session, transaction: Any) -> None:
-    # Only the outermost transaction: a savepoint rollback keeps the rest.
+    # Only the outermost transaction: a savepoint keeps the rest.
     if transaction.parent is None:
         session.info.pop(INFO_KEY, None)
+        session.info.pop(SNAPSHOT_KEY, None)
+
+
+LISTENERS = (
+    ("before_flush", _before_flush),
+    ("after_flush", _after_flush),
+    ("before_commit", _before_commit),
+    ("after_transaction_create", _after_transaction_create),
+    ("after_soft_rollback", _after_soft_rollback),
+    ("after_transaction_end", _after_transaction_end),
+)
 
 
 def install_orm_listeners() -> None:
     """Attach the outbox listeners to every Session. Idempotent."""
-    for name, listener in (
-        ("before_flush", _before_flush),
-        ("after_flush", _after_flush),
-        ("before_commit", _before_commit),
-        ("after_transaction_end", _after_transaction_end),
-    ):
+    for name, listener in LISTENERS:
         if not event.contains(Session, name, listener):
             event.listen(Session, name, listener)

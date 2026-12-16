@@ -20,13 +20,14 @@ Revision ID: 7e4c1a9d2b63
 Revises: 1622b23d91e2
 Create Date: 2026-12-16 12:00:00.000000
 
-sc-41242: plaid's "what changed" feature drains this table into Flashback versions of
+plaid's "what changed" feature drains this table into Flashback versions of
 dashboards, charts and datasets. Written by `plaid/change_outbox.py`.
 """
 
 import sqlalchemy as sa
 
 from superset.migrations.shared.utils import create_table, drop_table
+from superset.utils.core import MediumText
 
 # revision identifiers, used by Alembic.
 revision = "7e4c1a9d2b63"
@@ -35,7 +36,7 @@ down_revision = "1622b23d91e2"
 TABLE_NAME = "plaid_change_outbox"
 
 
-def upgrade():
+def upgrade() -> None:
     create_table(
         TABLE_NAME,
         sa.Column(
@@ -49,7 +50,7 @@ def upgrade():
         sa.Column("object_id", sa.Integer(), nullable=False),
         sa.Column("object_uuid", sa.String(36), nullable=False),
         sa.Column("op", sa.String(8), nullable=False),
-        sa.Column("state", sa.Text(), nullable=False),
+        sa.Column("state", MediumText(), nullable=False),
         sa.Column("changed_on", sa.DateTime(), nullable=True),
         sa.Column("user_id", sa.Integer(), nullable=True),
         sa.Column("user_email", sa.String(320), nullable=True),
@@ -59,5 +60,5 @@ def upgrade():
     )
 
 
-def downgrade():
+def downgrade() -> None:
     drop_table(TABLE_NAME)
