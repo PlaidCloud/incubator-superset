@@ -485,7 +485,7 @@ class OAuthM2MCredentials:
             if time.monotonic() >= self._expires_at:
                 response = requests.post(
                     f"https://{self._host}/oidc/v1/token",
-                    data={"grant_type": "client_credentials", "scope": "all-apis"},
+                    data={"grant_type": "client_credentials", "scope": "sql"},
                     auth=(self._client_id, self._client_secret),
                     headers={"User-Agent": self._user_agent},
                     timeout=30,
