@@ -378,7 +378,7 @@ def test_oauth_m2m_credentials_refresh_on_expiry(mocker: MockerFixture) -> None:
     assert headers() == {"Authorization": "Bearer t2"}
     post.assert_called_with(
         "https://dbc-1.cloud.databricks.com/oidc/v1/token",
-        data={"grant_type": "client_credentials", "scope": "all-apis"},
+        data={"grant_type": "client_credentials", "scope": "sql"},
         auth=("sp-id", "sp-secret"),
         headers={"User-Agent": _user_agent()},
         timeout=30,
