@@ -24,9 +24,10 @@ from superset.utils.backports import StrEnum
 
 DEFAULT_USER_AGENT = "Apache Superset"
 
-# Identifies our traffic in Snowflake's and Databricks' partner telemetry. A fixed
-# string: never a tenant, org or user identifier.
-PARTNER_ATTRIBUTION = "PlaidCloud"
+# Snowflake connection string identifier: PartnerName_ToolName, matched exactly with
+# no wildcards (Snowflake connector guide 4a). A fixed string, never a tenant, org or
+# user identifier.
+SNOWFLAKE_APPLICATION = "PlaidCloud_PlaidCloud"
 DATABRICKS_PARTNER_ATTRIBUTION = "PlaidCloud_Lakehouse"
 
 NULL_STRING = "<NULL>"

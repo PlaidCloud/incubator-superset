@@ -34,7 +34,7 @@ from sqlalchemy import types
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.engine.url import URL
 
-from superset.constants import PARTNER_ATTRIBUTION, TimeGrain
+from superset.constants import SNOWFLAKE_APPLICATION, TimeGrain
 from superset.databases.utils import is_signed_in_lakehouse, make_url_safe
 from superset.db_engine_specs.base import (
     BaseEngineSpec,
@@ -201,7 +201,7 @@ class SnowflakeEngineSpec(PostgresBaseEngineSpec):
         extra: dict[str, Any] = BaseEngineSpec.get_extra_params(database, source)
         engine_params: dict[str, Any] = extra.setdefault("engine_params", {})
         connect_args: dict[str, Any] = engine_params.setdefault("connect_args", {})
-        connect_args["application"] = PARTNER_ATTRIBUTION
+        connect_args["application"] = SNOWFLAKE_APPLICATION
 
         return extra
 

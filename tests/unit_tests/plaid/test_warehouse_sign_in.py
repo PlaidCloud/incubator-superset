@@ -167,10 +167,10 @@ def test_snowflake_connects_as_the_viewer_with_their_default_role():
             "ann",
             None,
             url,
-            {"connect_args": {"application": "PlaidCloud"}},
+            {"connect_args": {"application": "PlaidCloud_PlaidCloud"}},
         )
     assert kwargs["connect_args"] == {
-        "application": "PlaidCloud",
+        "application": "PlaidCloud_PlaidCloud",
         "authenticator": "oauth",
         "token": "ann-access",
     }
