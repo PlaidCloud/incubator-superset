@@ -378,7 +378,10 @@ const PropertiesModal = ({
     dispatch(
       setDashboardMetadata({
         ...updatedDashboardMetadata,
-        map_label_colors: getFreshLabelsColorMapEntries(customLabelColors),
+        map_label_colors: getFreshLabelsColorMapEntries(
+          customLabelColors,
+          updatedColorScheme,
+        ),
       }),
     );
 

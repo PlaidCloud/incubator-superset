@@ -189,6 +189,10 @@ class PlaidSecurityManager(SupersetSecurityManager):
         "UserRegistrationsRestAPI",
     }
 
+    # Theme write/export is Admin-only (Styles are workspace-wide branding);
+    # every role keeps read so dashboards render their Style.
+    READ_ONLY_MODEL_VIEWS = SupersetSecurityManager.READ_ONLY_MODEL_VIEWS | {"Theme"}
+
     # sc-23432 Part 4 -- protects `plaid_rls_*` roles from write access by
     # anyone but the automation principal. See `plaid/rls_guard.py`.
     role_api = _PlaidGuardedRoleApi
