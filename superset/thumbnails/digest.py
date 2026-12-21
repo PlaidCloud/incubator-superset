@@ -113,6 +113,8 @@ def get_dashboard_digest(dashboard: Dashboard) -> str | None:
         f"{dashboard.id}\n{sorted(dashboard.charts)}\n{dashboard.position_json}\n"
         f"{dashboard.css}\n{dashboard.json_metadata}"
     )
+    if dashboard.theme:
+        unique_string += f"\n{dashboard.theme.json_data}"
 
     unique_string = _adjust_string_for_executor(unique_string, executor_type, executor)
     unique_string = _adjust_string_with_rls(

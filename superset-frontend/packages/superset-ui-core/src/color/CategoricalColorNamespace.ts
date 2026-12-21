@@ -20,8 +20,40 @@
 import { cloneDeep } from 'lodash';
 import CategoricalColorScale from './CategoricalColorScale';
 import { ColorsLookup } from './types';
+import type CategoricalScheme from './CategoricalScheme';
 import getCategoricalSchemeRegistry from './CategoricalSchemeRegistrySingleton';
 import stringifyAndTrim from './stringifyAndTrim';
+import getLabelsColorMap from './LabelsColorMapSingleton';
+import { isColorSchemeDarkMode, setColorSchemeDarkMode } from './ColorScheme';
+
+export { isColorSchemeDarkMode as isDarkMode } from './ColorScheme';
+
+/**
+ * Translates a color between a scheme's light and dark lists by slot. The
+ * preferred scheme is tried first, then every other scheme with a dark list; a
+ * color outside every palette (a user pin) is returned unchanged.
+ */
+export function translatePaletteColor(
+  color: string,
+  toDark: boolean,
+  colorScheme?: string,
+) {
+  const registry = getCategoricalSchemeRegistry();
+  const preferred = registry.get(colorScheme ?? registry.getDefaultKey());
+  const schemes = [preferred, ...registry.values()].filter(
+    (s): s is CategoricalScheme => !!(s as CategoricalScheme)?.colorsDark,
+  );
+  const needle = color.toLowerCase();
+  for (let i = 0; i < schemes.length; i += 1) {
+    const { colorsLight, colorsDark } = schemes[i];
+    const [from, to] = toDark
+      ? [colorsLight, colorsDark!]
+      : [colorsDark!, colorsLight];
+    const slot = from.findIndex(c => c.toLowerCase() === needle);
+    if (slot >= 0 && to[slot]) return to[slot];
+  }
+  return color;
+}
 
 export default class CategoricalColorNamespace {
   name: string;
@@ -87,6 +119,22 @@ export default class CategoricalColorNamespace {
 const namespaces: {
   [key: string]: CategoricalColorNamespace;
 } = {};
+
+export function setDarkMode(isDark: boolean) {
+  if (isDark === isColorSchemeDarkMode()) return;
+  setColorSchemeDarkMode(isDark);
+  // forced colors were stored for the previous mode
+  Object.values(namespaces).forEach(namespace => {
+    namespace.forcedItems = Object.fromEntries(
+      Object.entries(namespace.forcedItems).map(([label, color]) => [
+        label,
+        translatePaletteColor(color, isDark),
+      ]),
+    );
+  });
+  // dashboards share label->color; drop it so charts re-pick from the new list
+  getLabelsColorMap().clear();
+}
 
 export const DEFAULT_NAMESPACE = 'GLOBAL';
 

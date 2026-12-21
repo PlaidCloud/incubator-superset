@@ -27,6 +27,7 @@ import { intersection, omit, pick } from 'lodash';
 import { areObjectsEqual } from 'src/reduxUtils';
 
 const EMPTY_ARRAY: string[] = [];
+const { isDarkMode, translatePaletteColor } = CategoricalColorNamespace;
 
 /**
  * Force falsy namespace values to undefined to default to GLOBAL
@@ -95,6 +96,7 @@ export const getSharedLabelsColorMapEntries = (
  */
 export const getFreshLabelsColorMapEntries = (
   customLabelsColor: Record<string, string> = {},
+  colorScheme?: string,
 ): Record<string, string> => {
   const labelsColorMapInstance = getLabelsColorMap();
   const allEntries = Object.fromEntries(labelsColorMapInstance.getColorMap());
@@ -104,7 +106,15 @@ export const getFreshLabelsColorMapEntries = (
     delete allEntries[label];
   });
 
-  return allEntries;
+  // always light, so saved metadata is mode independent
+  // (forced colors are re-translated on every mode flip, so light mode holds light)
+  if (!isDarkMode()) return allEntries;
+  return Object.fromEntries(
+    Object.entries(allEntries).map(([label, color]) => [
+      label,
+      translatePaletteColor(color, false, colorScheme),
+    ]),
+  );
 };
 
 /**
@@ -120,8 +130,9 @@ export const getDynamicLabelsColors = (
 ): Record<string, string> =>
   omit(fullLabelsColors, Object.keys(customLabelsColor));
 
+// Always the light list: stored dashboard metadata is light-based in any mode
 export const getColorSchemeDomain = (colorScheme: string) =>
-  getCategoricalSchemeRegistry().get(colorScheme)?.colors || [];
+  getCategoricalSchemeRegistry().get(colorScheme)?.colorsLight || [];
 
 /**
  * Compare the current labels color map with a fresh one
@@ -250,7 +261,7 @@ export const applyColors = (
   if (fresh) {
     // requires a new map all together
     applicableColorMapEntries = {
-      ...getFreshLabelsColorMapEntries(customLabelsColor),
+      ...getFreshLabelsColorMapEntries(customLabelsColor, colorScheme),
     };
   }
   if (merge) {
@@ -258,7 +269,7 @@ export const applyColors = (
     // without overriding existing ones
     applicableColorMapEntries = {
       ...fullLabelsColor,
-      ...getFreshLabelsColorMapEntries(customLabelsColor),
+      ...getFreshLabelsColorMapEntries(customLabelsColor, colorScheme),
     };
   }
 
@@ -275,7 +286,17 @@ export const applyColors = (
   // apply the final color map
   if (applicableColorMapEntries) {
     Object.keys(applicableColorMapEntries).forEach(label => {
-      categoricalNamespace.setColor(label, applicableColorMapEntries[label]);
+      categoricalNamespace.setColor(
+        label,
+        // stored colors are light; show the dark slot in dark mode
+        isDarkMode()
+          ? translatePaletteColor(
+              applicableColorMapEntries[label],
+              true,
+              colorScheme,
+            )
+          : applicableColorMapEntries[label],
+      );
     });
   }
 };

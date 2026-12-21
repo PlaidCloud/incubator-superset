@@ -149,4 +149,32 @@ describe('ChartProps', () => {
       expect(props1).toBe(props3);
     });
   });
+
+  describe('.createSelector() and the theme', () => {
+    const base = {
+      formData: {},
+      queriesData: [],
+      width: 1,
+      height: 1,
+      datasource: {},
+      hooks: {},
+    };
+    const themeOf = (colorBgContainer: string) =>
+      ({ ...supersetTheme, colorBgContainer }) as typeof supersetTheme;
+
+    test('a new theme object yields new ChartProps', () => {
+      const selector = ChartProps.createSelector();
+      const light = selector({ ...base, theme: themeOf('#fff') });
+      const dark = selector({ ...base, theme: themeOf('#000') });
+      expect(light).not.toBe(dark);
+    });
+
+    test('the same theme object is memoized', () => {
+      const selector = ChartProps.createSelector();
+      const theme = themeOf('#000');
+      const first = selector({ ...base, theme });
+      const second = selector({ ...base, theme });
+      expect(first).toBe(second);
+    });
+  });
 });

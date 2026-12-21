@@ -530,7 +530,10 @@ export function saveDashboardRequest(
         expanded_slices: data.metadata?.expanded_slices || {},
         label_colors: customLabelsColor,
         shared_label_colors: getFreshSharedLabels(sharedLabelsColor),
-        map_label_colors: getFreshLabelsColorMapEntries(customLabelsColor),
+        map_label_colors: getFreshLabelsColorMapEntries(
+          customLabelsColor,
+          colorScheme,
+        ),
         refresh_frequency: data.metadata?.refresh_frequency || 0,
         timed_refresh_immune_slices:
           data.metadata?.timed_refresh_immune_slices || [],
@@ -1363,7 +1366,10 @@ export const applyDashboardLabelsColorOnLoad =
         hasChanged = true;
         dispatch(
           setDashboardMetadata({
-            map_label_colors: getFreshLabelsColorMapEntries(customLabelsColor),
+            map_label_colors: getFreshLabelsColorMapEntries(
+              customLabelsColor,
+              updatedScheme,
+            ),
           }),
         );
       }
@@ -1398,8 +1404,10 @@ export const ensureSyncedLabelsColorMap =
         (metadata.map_label_colors || {}) as Record<string, string>,
         customLabelsColor,
       );
-      const freshColorMapEntries =
-        getFreshLabelsColorMapEntries(customLabelsColor);
+      const freshColorMapEntries = getFreshLabelsColorMapEntries(
+        customLabelsColor,
+        metadata.color_scheme as string | undefined,
+      );
       const isMapSynced = isLabelsColorMapSynced(
         fullLabelsColors,
         freshColorMapEntries,

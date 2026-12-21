@@ -28,6 +28,7 @@ import {
   normalizeThemeConfig,
 } from '@apache-superset/core/theme';
 import { makeApi } from '@superset-ui/core';
+import { setGlobalDark } from './effectiveMode';
 import type {
   BootstrapThemeData,
   BootstrapThemeDataConfig,
@@ -134,6 +135,16 @@ export class ThemeController {
     // Only initialize media query listener if OS preference is allowed
     if (this.shouldInitializeMediaQueryListener())
       this.initializeMediaQueryListener();
+
+    // Mode handoff from a host app, e.g. ?plaid_theme=dark|light|auto
+    const urlMode = new Map([
+      ['dark', ThemeMode.DARK],
+      ['light', ThemeMode.DEFAULT],
+      ['auto', ThemeMode.SYSTEM],
+    ]).get(
+      new URLSearchParams(window.location.search).get('plaid_theme') ?? '',
+    );
+    if (urlMode) this.storage.setItem(this.modeStorageKey, urlMode);
 
     // Load CRUD theme and dev override from storage
     this.loadCrudThemeId();
@@ -833,6 +844,8 @@ export class ThemeController {
       // Simply apply the theme - it should already be properly merged if needed
       // The merging with base theme happens in getThemeForMode() and other methods
       // that prepare themes before passing them to applyTheme()
+      // before setConfig: listeners re-render charts synchronously and read the palette
+      setGlobalDark(isThemeConfigDark(normalizedConfig));
       this.globalTheme.setConfig(normalizedConfig);
 
       // Load custom fonts if specified in theme config
@@ -852,6 +865,8 @@ export class ThemeController {
     // fallbackToDefaultMode calls this method. The caller's try/catch
     // handles the fallback flow.
     const normalizedConfig = normalizeThemeConfig(theme);
+    // before setConfig: listeners re-render charts synchronously and read the palette
+    setGlobalDark(isThemeConfigDark(normalizedConfig));
     this.globalTheme.setConfig(normalizedConfig);
 
     // Load custom fonts if specified, mirroring applyTheme() behavior
