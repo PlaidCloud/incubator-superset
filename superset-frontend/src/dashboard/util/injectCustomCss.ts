@@ -17,6 +17,8 @@
  * under the License.
  */
 
+export const CUSTOM_CSS_CLASS = 'CssEditor-css';
+
 function createStyleElement(className: string) {
   const style = document.createElement('style');
   style.className = className;
@@ -34,7 +36,7 @@ type MysteryStyleElement = {
 };
 
 export default function injectCustomCss(css: string) {
-  const className = 'CssEditor-css';
+  const className = CUSTOM_CSS_CLASS;
   const head = document.head || document.getElementsByTagName('head')[0];
   const style: HTMLStyleElement =
     document.querySelector(`.${className}`) || createStyleElement(className);

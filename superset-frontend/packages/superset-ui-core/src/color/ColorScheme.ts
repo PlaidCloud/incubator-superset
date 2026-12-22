@@ -19,8 +19,19 @@
 
 import { ColorSchemeGroup } from './types';
 
+let darkMode = false;
+
+export function setColorSchemeDarkMode(isDark: boolean) {
+  darkMode = isDark;
+}
+
+export function isColorSchemeDarkMode() {
+  return darkMode;
+}
+
 export interface ColorSchemeConfig {
   colors: string[];
+  colorsDark?: string[];
   description?: string;
   id: string;
   label?: string;
@@ -29,7 +40,12 @@ export interface ColorSchemeConfig {
 }
 
 export default class ColorScheme {
-  colors: string[];
+  // light colors, or colorsDark while dark mode is on and the scheme has one
+  colors!: string[];
+
+  colorsLight: string[];
+
+  colorsDark?: string[];
 
   description: string;
 
@@ -43,6 +59,7 @@ export default class ColorScheme {
 
   constructor({
     colors,
+    colorsDark,
     description = '',
     id,
     label,
@@ -51,7 +68,17 @@ export default class ColorScheme {
   }: ColorSchemeConfig) {
     this.id = id;
     this.label = label ?? id;
-    this.colors = colors;
+    this.colorsLight = colors;
+    this.colorsDark = colorsDark;
+    Object.defineProperty(this, 'colors', {
+      enumerable: true,
+      configurable: true,
+      get: () =>
+        darkMode && this.colorsDark?.length ? this.colorsDark : this.colorsLight,
+      set: (value: string[]) => {
+        this.colorsLight = value;
+      },
+    });
     this.description = description;
     this.isDefault = isDefault;
     this.group = group;

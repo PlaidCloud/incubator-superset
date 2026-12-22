@@ -212,3 +212,48 @@ def test_dashboard_import_new_dashboard(
 
     assert len(chart_ids) == expected_number_of_charts
     assert len(dashboard_ids) == expected_number_of_dashboards
+
+
+def test_nonadmin_dashboard_import_with_missing_theme_drops_theme(
+    mocker: MockerFixture, session: Session
+) -> None:
+    """
+    A user who can't create themes still imports the dashboard; theme_id is None.
+    """
+    from superset import db, security_manager
+    from superset.commands.dashboard.importers.v1 import ImportDashboardsCommand
+    from superset.models.core import Theme
+    from superset.models.dashboard import Dashboard
+    from superset.models.slice import Slice
+
+    mocker.patch.object(
+        security_manager,
+        "can_access",
+        side_effect=lambda permission, view: view != "Theme",
+    )
+
+    engine = db.session.get_bind()
+    Slice.metadata.create_all(engine)  # pylint: disable=no-member
+
+    theme_uuid = "11111111-2222-3333-4444-555555555555"
+    dashboards = copy.deepcopy(dashboards_config_2)
+    (dashboard_config,) = dashboards.values()
+    dashboard_config["theme_uuid"] = theme_uuid
+    configs = {
+        **copy.deepcopy(databases_config),
+        **copy.deepcopy(datasets_config),
+        **copy.deepcopy(charts_config_2),
+        **dashboards,
+        "themes/brand.yaml": {
+            "uuid": theme_uuid,
+            "theme_name": "Brand",
+            "json_data": {"token": {"colorPrimary": "#d81b60"}},
+            "version": "1.0.0",
+        },
+    }
+
+    ImportDashboardsCommand._import(configs)
+
+    dashboard = db.session.query(Dashboard).one()
+    assert dashboard.theme_id is None
+    assert db.session.query(Theme).count() == 0

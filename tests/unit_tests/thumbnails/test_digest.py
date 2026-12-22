@@ -298,6 +298,73 @@ def test_dashboard_digest(
             assert get_dashboard_digest(dashboard=dashboard) == expected_result
 
 
+_THEME_1 = '{"token":{"colorPrimary":"#d81b60"}}'
+_THEME_2 = '{"token":{"colorPrimary":"#00ff00"}}'
+
+
+def _dashboard_with_theme(theme_json: str | None) -> Dashboard:
+    from superset.models.core import Theme
+    from superset.models.dashboard import Dashboard
+    from superset.models.slice import Slice
+
+    kwargs = dict(_DEFAULT_DASHBOARD_KWARGS)
+    slices = [Slice(**slice_kwargs) for slice_kwargs in kwargs.pop("slices")]
+    dashboard = Dashboard(**kwargs, slices=slices)
+    if theme_json is not None:
+        dashboard.theme = Theme(theme_name="t", json_data=theme_json)
+    return dashboard
+
+
+def _digest_with_theme(theme_json: str | None) -> str | None:
+    from superset import security_manager
+    from superset.thumbnails.digest import get_dashboard_digest
+
+    dashboard = _dashboard_with_theme(theme_json)
+    with (
+        patch.dict(
+            current_app.config,
+            {
+                "THUMBNAIL_EXECUTORS": [FixedExecutor("admin")],
+                "THUMBNAIL_DASHBOARD_DIGEST_FUNC": None,
+            },
+        ),
+        patch.object(
+            type(dashboard),
+            "datasources",
+            new_callable=PropertyMock,
+            return_value=[],
+        ),
+        patch.object(security_manager, "find_user", return_value=None),
+    ):
+        return get_dashboard_digest(dashboard=dashboard)
+
+
+def test_dashboard_digest_without_theme_matches_pre_theme_formula(
+    app_context: None,
+) -> None:
+    from superset.utils.hashing import hash_from_str
+
+    dashboard = _dashboard_with_theme(None)
+    legacy = (
+        f"{dashboard.id}\n{sorted(dashboard.charts)}\n{dashboard.position_json}\n"
+        f"{dashboard.css}\n{dashboard.json_metadata}"
+    )
+    # Theme-less dashboards keep their digest, so no thumbnail regeneration
+    assert _digest_with_theme(None) == hash_from_str(legacy)
+
+
+def test_dashboard_digest_changes_with_theme(app_context: None) -> None:
+    assert _digest_with_theme(_THEME_1) != _digest_with_theme(None)
+
+
+def test_dashboard_digest_changes_when_theme_json_edited(app_context: None) -> None:
+    assert _digest_with_theme(_THEME_1) != _digest_with_theme(_THEME_2)
+
+
+def test_dashboard_digest_without_theme_is_stable(app_context: None) -> None:
+    assert _digest_with_theme(None) == _digest_with_theme(None)
+
+
 @pytest.mark.parametrize(
     "chart_overrides,execute_as,has_current_user,use_custom_digest,rls_datasource,expected_result",
     [

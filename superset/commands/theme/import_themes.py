@@ -46,9 +46,11 @@ def import_theme(config: dict[str, Any], overwrite: bool = False) -> "Theme | No
             return existing
         config["id"] = existing.id
     elif not can_write:
-        raise ThemeImportError(
-            "Theme doesn't exist and user doesn't have permission to create themes"
+        logger.warning(
+            "Skipping theme %s: it doesn't exist and user can't create themes",
+            config["uuid"],
         )
+        return None
 
     # Convert json_data from dict to string if needed
     if isinstance(config.get("json_data"), dict):

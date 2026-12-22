@@ -159,7 +159,7 @@ def test_get_extra_params(mocker: MockerFixture) -> None:
 
     database.extra = {}
     assert SnowflakeEngineSpec.get_extra_params(database) == {
-        "engine_params": {"connect_args": {"application": "PlaidCloud"}}
+        "engine_params": {"connect_args": {"application": "PlaidCloud_PlaidCloud"}}
     }
 
     database.extra = json.dumps(
@@ -170,7 +170,9 @@ def test_get_extra_params(mocker: MockerFixture) -> None:
         }
     )
     assert SnowflakeEngineSpec.get_extra_params(database) == {
-        "engine_params": {"connect_args": {"application": "PlaidCloud", "foo": "bar"}}
+        "engine_params": {
+            "connect_args": {"application": "PlaidCloud_PlaidCloud", "foo": "bar"}
+        }
     }
 
 

@@ -16,15 +16,18 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { ReactNode, useEffect, useMemo } from 'react';
+import { ReactNode, useEffect, useLayoutEffect, useMemo } from 'react';
 import { logging } from '@apache-superset/core/utils';
 import {
   Theme,
   normalizeThemeConfig,
   isThemeConfigDark,
+  useThemeMode,
 } from '@apache-superset/core/theme';
 import getBootstrapData from 'src/utils/getBootstrapData';
 import type { Dashboard } from 'src/types/Dashboard';
+import { setDashboardDark } from 'src/theme/effectiveMode';
+import { CUSTOM_CSS_CLASS } from 'src/dashboard/util/injectCustomCss';
 
 interface CrudThemeProviderProps {
   children: ReactNode;
@@ -41,13 +44,37 @@ export default function CrudThemeProvider({
   children,
   theme,
 }: CrudThemeProviderProps) {
-  const { dashboardTheme, fontUrls } = useMemo(() => {
+  const isGlobalDark = useThemeMode();
+  const { dashboardTheme, fontUrls, isDark } = useMemo(() => {
     if (!theme?.json_data) {
-      return { dashboardTheme: null, fontUrls: undefined };
+      return { dashboardTheme: null, fontUrls: undefined, isDark: null };
     }
     try {
-      const themeConfig = JSON.parse(theme.json_data);
-      const normalizedConfig = normalizeThemeConfig(themeConfig);
+      const { dark: darkOverlay, ...themeConfig } = JSON.parse(theme.json_data);
+      // an explicit algorithm decides the base mode, otherwise follow the global mode
+      const isBaseDark = themeConfig.algorithm
+        ? isThemeConfigDark(themeConfig)
+        : isGlobalDark;
+      let effectiveConfig = themeConfig;
+      if (isBaseDark && darkOverlay) {
+        // overlay is tokens only: fonts and brand assets come from the base
+        const overlayToken = Object.fromEntries(
+          Object.entries(darkOverlay.token ?? {}).filter(
+            ([key]) => key !== 'fontUrls' && !key.startsWith('brand'),
+          ),
+        );
+        effectiveConfig = {
+          ...themeConfig,
+          token: { ...themeConfig.token, ...overlayToken },
+        };
+      }
+      // normalizeThemeConfig fills a missing algorithm with the light one,
+      // which would override the dark base theme in Theme.fromConfig
+      const normalizedConfig = normalizeThemeConfig(
+        isGlobalDark
+          ? { algorithm: 'dark', ...effectiveConfig }
+          : effectiveConfig,
+      );
       const isDark = isThemeConfigDark(normalizedConfig);
       const {
         common: { theme: bootstrapTheme },
@@ -59,12 +86,27 @@ export default function CrudThemeProvider({
       );
       const rawUrls = themeConfig?.token?.fontUrls;
       const urls = Array.isArray(rawUrls) ? (rawUrls as string[]) : undefined;
-      return { dashboardTheme: createdTheme, fontUrls: urls };
+      // only an explicit algorithm pins the mode; otherwise the global mode
+      // already decides it, and is published before this tree renders
+      return {
+        dashboardTheme: createdTheme,
+        fontUrls: urls,
+        isDark: themeConfig.algorithm ? isDark : null,
+      };
     } catch (error) {
       logging.warn('Failed to load dashboard theme:', error);
-      return { dashboardTheme: null, fontUrls: undefined };
+      return { dashboardTheme: null, fontUrls: undefined, isDark: null };
     }
-  }, [theme?.json_data]);
+  }, [theme?.json_data, isGlobalDark]);
+
+  // layout effect: runs before paint and before child effects, and only for a
+  // committed tree, so a render that throws or is replayed (StrictMode) never
+  // leaves the dashboard mode set
+  useLayoutEffect(() => {
+    if (isDark === null) return undefined;
+    setDashboardDark(isDark);
+    return () => setDashboardDark(null);
+  }, [isDark]);
 
   useEffect(() => {
     if (!dashboardTheme || !fontUrls?.length) return undefined;
@@ -76,7 +118,11 @@ export default function CrudThemeProvider({
     const style = document.createElement('style');
     style.setAttribute('data-superset-fonts', 'true');
     style.textContent = css;
-    document.head.appendChild(style);
+    // before the dashboard custom CSS so dashboard.css wins ties
+    document.head.insertBefore(
+      style,
+      document.querySelector(`.${CUSTOM_CSS_CLASS}`),
+    );
 
     return () => {
       style.remove();

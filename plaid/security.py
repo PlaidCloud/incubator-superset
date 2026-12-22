@@ -40,7 +40,7 @@ from requests.exceptions import HTTPError
 from sqlalchemy import false, func, inspect, text
 from sqlalchemy.sql.elements import ColumnElement
 
-from plaid import rls_guard
+from plaid import change_outbox, rls_guard
 from plaid.auth_oidc import PlaidAuthOAuthView
 
 # from plaid.auth_oidc import AuthOIDCView
@@ -189,6 +189,10 @@ class PlaidSecurityManager(SupersetSecurityManager):
         "UserRegistrationsRestAPI",
     }
 
+    # Theme write/export is Admin-only (Styles are workspace-wide branding);
+    # every role keeps read so dashboards render their Style.
+    READ_ONLY_MODEL_VIEWS = SupersetSecurityManager.READ_ONLY_MODEL_VIEWS | {"Theme"}
+
     # sc-23432 Part 4 -- protects `plaid_rls_*` roles from write access by
     # anyone but the automation principal. See `plaid/rls_guard.py`.
     role_api = _PlaidGuardedRoleApi
@@ -211,6 +215,7 @@ class PlaidSecurityManager(SupersetSecurityManager):
         # route patching alone (RoleApi above, and `install()` below) is not
         # enough on its own.
         rls_guard.install_orm_listeners()
+        change_outbox.install_orm_listeners()
 
         # rls_guard.install() patches `RLSRestApi` in place, which pulls in
         # `superset.row_level_security.api` -> ... -> `superset.models.core`
