@@ -53,7 +53,7 @@ from superset.commands.dataset.exceptions import (
 from superset.commands.dataset.update import UpdateDatasetCommand
 from superset.commands.sql_lab.execute import ExecuteSqlCommand
 from superset.connectors.sqla.models import SqlaTable, SqlMetric, TableColumn
-from superset.databases.utils import is_external_lakehouse
+from superset.databases.utils import external_lakehouse_project, is_external_lakehouse
 from superset.errors import SupersetErrorType
 from superset.exceptions import (
     QueryObjectValidationError,
@@ -658,6 +658,60 @@ def test_published_dataset_serves_charts(published, engine):
 def test_restamped_repointed_dataset_refused(published, engine, changes):
     with pytest.raises(SupersetSecurityException, match=REFUSED):
         published(project_dataset(engine, **changes))
+
+
+UUID_SCHEMA = "report4ed9b442-acb2-4c1e-9f0a-1b2c3d4e5f60"
+
+
+@pytest.mark.parametrize(
+    "uri, expected",
+    [
+        pytest.param(
+            f'snowflake://svc@acct/PLAIDCLOUD/"{UUID_SCHEMA}"',
+            ("PLAIDCLOUD", UUID_SCHEMA),
+            id="quoted-uuid",
+        ),
+        pytest.param(
+            "snowflake://svc@acct/PLAIDCLOUD/reportslug",
+            ("PLAIDCLOUD", "reportslug"),
+            id="unquoted-slug",
+        ),
+        pytest.param(
+            'snowflake://svc@acct/PLAIDCLOUD/"REPORT_P1"',
+            ("PLAIDCLOUD", "REPORT_P1"),
+            id="quoted-uppercase",
+        ),
+        pytest.param(
+            'snowflake://svc@acct/PLAIDCLOUD/"a""b"',
+            ("PLAIDCLOUD", 'a"b'),
+            id="doubled-quote",
+        ),
+        pytest.param(
+            "snowflake://svc@acct/PLAIDCLOUD", ("PLAIDCLOUD", None), id="no-schema"
+        ),
+        pytest.param(
+            "databricks://token@dbc-1.cloud.databricks.com:443"
+            '?http_path=/sql/1&catalog=main&schema="x"',
+            ("main", '"x"'),
+            id="non-snowflake-untouched",
+        ),
+    ],
+)
+def test_external_lakehouse_project_path(uri, expected):
+    assert (
+        external_lakehouse_project(lakehouse_db(id=1, sqlalchemy_uri=uri)) == expected
+    )
+
+
+def test_quoted_project_path_serves_its_own_schema_only(published):
+    uri = f'snowflake://svc@acct/SALES/"{UUID_SCHEMA}"'
+    dataset = project_dataset("snowflake")
+    dataset.database = lakehouse_db(id=1, sqlalchemy_uri=uri)
+    dataset.schema = UUID_SCHEMA
+    published(dataset)
+    dataset.schema = "report00000000-0000-0000-0000-000000000000"
+    with pytest.raises(SupersetSecurityException, match=REFUSED):
+        published(dataset)
 
 
 @pytest.mark.parametrize("engine", ["snowflake", "databricks"])
