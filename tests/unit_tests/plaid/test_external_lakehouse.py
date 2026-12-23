@@ -686,7 +686,9 @@ UUID_SCHEMA = "report4ed9b442-acb2-4c1e-9f0a-1b2c3d4e5f60"
             ("PLAIDCLOUD", 'a"b'),
             id="doubled-quote",
         ),
-        pytest.param("snowflake://svc@acct/PLAIDCLOUD", ("PLAIDCLOUD", None), id="no-schema"),
+        pytest.param(
+            "snowflake://svc@acct/PLAIDCLOUD", ("PLAIDCLOUD", None), id="no-schema"
+        ),
         pytest.param(
             "databricks://token@dbc-1.cloud.databricks.com:443"
             '?http_path=/sql/1&catalog=main&schema="x"',
@@ -696,7 +698,9 @@ UUID_SCHEMA = "report4ed9b442-acb2-4c1e-9f0a-1b2c3d4e5f60"
     ],
 )
 def test_external_lakehouse_project_path(uri, expected):
-    assert external_lakehouse_project(lakehouse_db(id=1, sqlalchemy_uri=uri)) == expected
+    assert (
+        external_lakehouse_project(lakehouse_db(id=1, sqlalchemy_uri=uri)) == expected
+    )
 
 
 def test_quoted_project_path_serves_its_own_schema_only(published):
