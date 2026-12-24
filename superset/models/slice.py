@@ -153,6 +153,7 @@ class Slice(  # pylint: disable=too-many-public-methods
             datasource_name=self.datasource_name,
             viz_type=self.viz_type,
             params=self.params,
+            query_context=self.query_context,
             description=self.description,
             cache_timeout=self.cache_timeout,
         )

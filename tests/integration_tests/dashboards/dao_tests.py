@@ -132,6 +132,8 @@ class TestDashboardDAO(SupersetTestCase):
         )
         metadata = json.loads(original_dash.json_metadata)
         metadata["positions"] = original_dash.position
+        original_dash.slices[0].query_context = '{"mock": "query_context"}'
+        db.session.commit()
         dash_data = {
             "dashboard_title": "copied dash",
             "json_metadata": json.dumps(metadata),
@@ -148,6 +150,13 @@ class TestDashboardDAO(SupersetTestCase):
         for original_slc in original_dash.slices:
             for slc in dash.slices:
                 assert slc.id != original_slc.id
+
+        copied = {slc.slice_name: slc for slc in dash.slices}
+        for original_slc in original_dash.slices:
+            assert (
+                copied[original_slc.slice_name].query_context
+                == original_slc.query_context
+            )
 
         for slc in dash.slices:
             db.session.delete(slc)
