@@ -196,21 +196,37 @@ def monkeypatch_dialect_identifier_quoting() -> None:
 
 
 def same_identifier(requested: str | None, found: str | None) -> bool:
+    """Databricks identifiers ignore case."""
+    return (requested or "").casefold() == (found or "").casefold()
+
+
+def rows_of_table(
+    rows: list[Any], catalog: str | None, schema: str | None, table_name: str
+) -> list[Any]:
     """
-    Databricks identifiers ignore case. A name that is missing on either side
-    matches: Spark's own Thrift server reports no catalog.
+    The rows of cursor.columns() that belong to the table. The call takes LIKE
+    patterns, where the "_" in "my_schema" matches "my-schema" too.
+
+    A catalog that no row matches filters nothing: a server can report none, and
+    "hive_metastore" also goes by "spark_catalog". Returning no rows would make a
+    dataset sync delete the columns it has.
     """
-    return not requested or not found or requested.casefold() == found.casefold()
+    rows = [
+        row
+        for row in rows
+        if (not schema or same_identifier(schema, row.TABLE_SCHEM))
+        and same_identifier(table_name, row.TABLE_NAME)
+    ]
+    return [row for row in rows if same_identifier(catalog, row.TABLE_CAT)] or rows
 
 
 def monkeypatch_dialect_measure_columns() -> None:
     """
     databricks-sqlalchemy 1.x get_columns keeps only the first word of TYPE_NAME,
     so it drops the " measure" suffix the connector puts on a metric view's
-    measures. It also returns the columns of other tables: cursor.columns() takes
-    LIKE patterns, where the "_" in "my_schema" matches "my-schema" too. Same single
-    cursor.columns() call and output as 1.x, for the requested table only, plus
-    ``is_measure`` and the measure's comment.
+    measures. Same single cursor.columns() call and output as 1.x, plus
+    ``is_measure`` and the measure's comment, without the other tables' rows that
+    ``rows_of_table`` drops.
     """
     try:
         from databricks.sqlalchemy.dialect import (
@@ -257,13 +273,7 @@ def monkeypatch_dialect_measure_columns() -> None:
                 table_name=table_name,
             ).fetchall()
         columns = []
-        for row in rows:
-            if not (
-                same_identifier(self.catalog, row.TABLE_CAT)
-                and same_identifier(schema, row.TABLE_SCHEM)
-                and same_identifier(table_name, row.TABLE_NAME)
-            ):
-                continue
+        for row in rows_of_table(rows, self.catalog, schema, table_name):
             column = {
                 "name": row.COLUMN_NAME,
                 "type": type_map[re.split(r"\W", row.TYPE_NAME, maxsplit=1)[0].lower()],

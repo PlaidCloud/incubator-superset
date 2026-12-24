@@ -679,6 +679,7 @@ def test_dialect_get_columns_skips_tables_the_pattern_also_matches(
 ) -> None:
     """cursor.columns() takes LIKE patterns, where "_" matches any one character."""
     stub_dialect.catalog = "my_catalog"
+    stub_dialect.schema = "my_schema"
     stub_dialect.cursor.columns.return_value.fetchall.return_value = [
         _row("mine", "STRING", table=("my_catalog", "my_schema", "my_table")),
         _row("catalog", "STRING", table=("my-catalog", "my_schema", "my_table")),
@@ -686,20 +687,31 @@ def test_dialect_get_columns_skips_tables_the_pattern_also_matches(
         _row("table", "STRING", table=("my_catalog", "my_schema", "my-table")),
     ]
 
-    columns = stub_dialect.get_columns(None, "my_table", schema="my_schema")
+    columns = stub_dialect.get_columns(None, "my_table")
 
     assert [column["name"] for column in columns] == ["mine"]
 
 
-@pytest.mark.parametrize("catalog", ["main", None])
-def test_dialect_get_columns_matches_names_as_databricks_does(
-    stub_dialect: Any, catalog: str | None
+@pytest.mark.parametrize(
+    "catalog, schema, reported_catalog",
+    [
+        pytest.param("Main", "Sales", "main", id="another case"),
+        pytest.param("main", "sales", None, id="no catalog reported"),
+        pytest.param("spark_catalog", "sales", "hive_metastore", id="an alias"),
+        pytest.param(None, None, "main", id="no catalog or schema in the URI"),
+    ],
+)
+def test_dialect_get_columns_keeps_the_table_when_names_differ(
+    stub_dialect: Any,
+    catalog: str | None,
+    schema: str | None,
+    reported_catalog: str | None,
 ) -> None:
-    """Names ignore case, and a server may report no catalog."""
-    stub_dialect.catalog = "Main"
-    stub_dialect.schema = "Sales"
+    """A table left without columns would make a dataset sync delete its columns."""
+    stub_dialect.catalog = catalog
+    stub_dialect.schema = schema
     stub_dialect.cursor.columns.return_value.fetchall.return_value = [
-        _row("region", "STRING", table=(catalog, "sales", "orders")),
+        _row("region", "STRING", table=(reported_catalog, "sales", "orders")),
     ]
 
     columns = stub_dialect.get_columns(None, "Orders")
