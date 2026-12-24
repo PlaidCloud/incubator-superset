@@ -65,6 +65,10 @@ def external_lakehouse_project(database: Database) -> tuple[str | None, str | No
     url = database.url_object
     if database.backend == "snowflake":
         catalog, _, schema = (url.database or "").partition("/")
+        # Plaid quotes a schema that is illegal bare (`"report<uuid-with-hyphens>"`);
+        # the dataset stores the raw name.
+        if len(schema) > 1 and schema[0] == schema[-1] == '"':
+            schema = schema[1:-1].replace('""', '"')
         return catalog or None, schema or None
     connect_args = database.get_extra().get("engine_params", {}).get("connect_args", {})
     return (
