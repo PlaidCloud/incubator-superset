@@ -195,11 +195,21 @@ def monkeypatch_dialect_identifier_quoting() -> None:
         pass
 
 
+def same_identifier(requested: str | None, found: str | None) -> bool:
+    """
+    Databricks identifiers ignore case. A name that is missing on either side
+    matches: Spark's own Thrift server reports no catalog.
+    """
+    return not requested or not found or requested.casefold() == found.casefold()
+
+
 def monkeypatch_dialect_measure_columns() -> None:
     """
     databricks-sqlalchemy 1.x get_columns keeps only the first word of TYPE_NAME,
     so it drops the " measure" suffix the connector puts on a metric view's
-    measures. Same single cursor.columns() call and output as 1.x, plus
+    measures. It also returns the columns of other tables: cursor.columns() takes
+    LIKE patterns, where the "_" in "my_schema" matches "my-schema" too. Same single
+    cursor.columns() call and output as 1.x, for the requested table only, plus
     ``is_measure`` and the measure's comment.
     """
     try:
@@ -239,14 +249,21 @@ def monkeypatch_dialect_measure_columns() -> None:
         schema: str | None = None,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
+        schema = schema or self.schema
         with self.get_connection_cursor(connection) as cur:
             rows = cur.columns(
                 catalog_name=self.catalog,
-                schema_name=schema or self.schema,
+                schema_name=schema,
                 table_name=table_name,
             ).fetchall()
         columns = []
         for row in rows:
+            if not (
+                same_identifier(self.catalog, row.TABLE_CAT)
+                and same_identifier(schema, row.TABLE_SCHEM)
+                and same_identifier(table_name, row.TABLE_NAME)
+            ):
+                continue
             column = {
                 "name": row.COLUMN_NAME,
                 "type": type_map[re.split(r"\W", row.TYPE_NAME, maxsplit=1)[0].lower()],
