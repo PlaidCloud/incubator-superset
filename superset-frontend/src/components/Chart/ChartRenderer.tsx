@@ -501,8 +501,8 @@ class ChartRenderer extends Component<ChartRendererProps, ChartRendererState> {
       noResultsComponent = (
         <EmptyState
           title={noResultTitle}
-          description={isDashboard ? noResultDescription : undefined}
-          image={noResultImage}
+          description={isDashboard ? '' : undefined}
+          image={isDashboard ? '' : noResultImage}
           size="small"
         />
       );

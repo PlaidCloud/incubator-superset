@@ -125,3 +125,12 @@ test('shows a skeleton while a dashboard chart loads', () => {
 
   expect(screen.getByRole('status')).toBeInTheDocument();
 });
+
+test('the dashboard loading skeleton never exceeds the tile height', () => {
+  render(
+    <Chart {...baseProps} dashboardId={7} height={103} chartStatus="loading" />,
+  );
+
+  const skeleton = screen.getByRole('status');
+  expect(skeleton).toHaveStyle({ height: '103px', overflow: 'hidden' });
+});

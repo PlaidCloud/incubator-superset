@@ -178,8 +178,11 @@ const LoadingDiv = styled.div`
   transform: translate(-50%, -50%);
 `;
 
-const SkeletonDiv = styled.div`
+const SkeletonDiv = styled.div<{ height: number }>`
   width: 100%;
+  height: ${p => p.height}px;
+  overflow: hidden;
+  box-sizing: border-box;
   padding: ${({ theme }) => theme.sizeUnit * 4}px;
 `;
 
@@ -335,9 +338,15 @@ class Chart extends PureComponent<ChartProps, {}> {
       : t('Waiting on database...');
 
     if (this.props.dashboardId) {
+      const { height } = this.props;
+      // Title bar plus 4 rows fill a 160px tile; fewer rows on shorter tiles.
+      const skeletonRows = Math.max(
+        0,
+        Math.min(4, Math.floor((height - 64) / 28)),
+      );
       return (
-        <SkeletonDiv role="status" aria-label={message}>
-          <Skeleton active paragraph={{ rows: 4 }} />
+        <SkeletonDiv role="status" aria-label={message} height={height}>
+          <Skeleton active paragraph={{ rows: skeletonRows }} />
         </SkeletonDiv>
       );
     }
