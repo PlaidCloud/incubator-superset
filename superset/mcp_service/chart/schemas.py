@@ -1127,7 +1127,10 @@ class XYChartConfig(UnknownFieldCheckMixin):
         None,
         description=(
             "Bar charts only: sort the bars by the x column or a y metric "
-            "(ignored by Superset when group_by is set)"
+            "(ignored by Superset when group_by is set). Bars are cut to "
+            "row_limit by descending metric before sorting, so asc or an x "
+            "column sort with row_limit keeps the largest bars, not the "
+            "smallest."
         ),
     )
     row_limit: int = Field(10000, description="Max data points", ge=1, le=50000)

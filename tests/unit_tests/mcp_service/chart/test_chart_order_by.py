@@ -185,6 +185,30 @@ class TestBarOrderBy:
         )
         assert "no effect with group_by" in form_data["_mcp_warnings"][-1]
 
+    @pytest.mark.parametrize(
+        "order_by",
+        [
+            {"column": "amount", "direction": "asc"},
+            {"column": "region", "direction": "asc"},
+            {"column": "region", "direction": "desc"},
+        ],
+    )
+    def test_limited_non_metric_desc_sort_warns_about_cut(
+        self, order_by: dict[str, str]
+    ) -> None:
+        form_data = map_xy_config(_bar(order_by=order_by, row_limit=5))
+        assert "cut to row_limit by descending metric" in form_data["_mcp_warnings"][0]
+
+    def test_metric_desc_or_default_limit_has_no_cut_warning(self) -> None:
+        desc = map_xy_config(
+            _bar(order_by={"column": "amount", "direction": "desc"}, row_limit=5)
+        )
+        unlimited = map_xy_config(
+            _bar(order_by={"column": "amount", "direction": "asc"})
+        )
+        assert "_mcp_warnings" not in desc
+        assert "_mcp_warnings" not in unlimited
+
     def test_without_order_by_form_data_is_unchanged(self) -> None:
         form_data = map_xy_config(_bar())
         assert "x_axis_sort" not in form_data
@@ -325,12 +349,13 @@ def test_table_form_data_ascending_bottom_n(sales_table: Any) -> None:
         ("asc", ["east", "north", "south", "west"]),
     ],
 )
-def test_bar_form_data_yields_sorted_bars(
+def test_bar_form_data_sorts_the_top_n_cut_not_bottom_n(
     sales_table: Any, direction: str, regions: list[str]
 ) -> None:
     """x_axis_sort is applied by the bar chart's sort post-processing
     (superset-ui-chart-controls sortOperator): sort by the metric label. The
-    query's own row_limit cuts by descending metric, so asc is not a bottom-N."""
+    query's own row_limit cuts by descending metric first, so asc re-orders the
+    TOP-N bars; it is not a bottom-N (order_by warns about this)."""
     from superset.utils.pandas_postprocessing import sort
 
     form_data = map_xy_config(

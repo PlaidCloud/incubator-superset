@@ -741,6 +741,13 @@ def map_xy_config(
     return form_data
 
 
+BAR_ORDER_BY_CUT_WARNING = (
+    "Bars are cut to row_limit by descending metric before sorting, so "
+    "order_by asc (or sorting by the x column) with row_limit keeps the "
+    "largest bars, not the smallest."
+)
+
+
 def _apply_xy_order_by(form_data: Dict[str, Any], config: XYChartConfig) -> None:
     """Sort bars by the x column or a metric (Superset's x_axis_sort control)."""
     order = config.order_by
@@ -764,6 +771,12 @@ def _apply_xy_order_by(form_data: Dict[str, Any], config: XYChartConfig) -> None
         sort_key = _metric_label(metric)
     form_data["x_axis_sort"] = sort_key
     form_data["x_axis_sort_asc"] = order.direction == "asc"
+    cut_by_metric_desc = column != config.x.name and order.direction == "desc"
+    if (
+        config.row_limit < XYChartConfig.model_fields["row_limit"].default
+        and not cut_by_metric_desc
+    ):
+        form_data.setdefault("_mcp_warnings", []).append(BAR_ORDER_BY_CUT_WARNING)
     if form_data.get("groupby"):
         form_data.setdefault("_mcp_warnings", []).append(
             "order_by has no effect with group_by: Superset sorts bars by a "
