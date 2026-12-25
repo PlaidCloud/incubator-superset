@@ -989,6 +989,16 @@ class BigNumberChartConfig(UnknownFieldCheckMixin):
         return self
 
 
+class ChartOrderBy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    column: str = Field(
+        ...,
+        description="A group-by column, or the name/label of a listed metric",
+    )
+    direction: Literal["asc", "desc"] = "desc"
+
+
 class TableChartConfig(UnknownFieldCheckMixin):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -1020,9 +1030,25 @@ class TableChartConfig(UnknownFieldCheckMixin):
     )
     sort_by: List[str] | None = Field(
         None,
-        validation_alias=AliasChoices("sort_by", "order_by_cols", "order_by"),
+        validation_alias=AliasChoices("sort_by", "order_by_cols"),
+    )
+    order_by: ChartOrderBy | None = Field(
+        None,
+        description=(
+            "Sort by a metric column (aggregate mode) or a group-by column; "
+            "combine with row_limit for top-N"
+        ),
     )
     row_limit: int = Field(1000, description="Max rows returned", ge=1, le=50000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def list_order_by_is_sort_by(cls, data: Any) -> Any:
+        """A list-valued 'order_by' is the legacy alias of 'sort_by'."""
+        if isinstance(data, dict) and isinstance(data.get("order_by"), list):
+            data = {**data, "sort_by": data["order_by"]}
+            del data["order_by"]
+        return data
 
     @model_validator(mode="after")
     def validate_unique_column_labels(self) -> "TableChartConfig":
@@ -1096,6 +1122,13 @@ class XYChartConfig(UnknownFieldCheckMixin):
         None,
         description="Structured filters (column/op/value). "
         "Do NOT use adhoc_filters or raw SQL expressions.",
+    )
+    order_by: ChartOrderBy | None = Field(
+        None,
+        description=(
+            "Bar charts only: sort the bars by the x column or a y metric "
+            "(ignored by Superset when group_by is set)"
+        ),
     )
     row_limit: int = Field(10000, description="Max data points", ge=1, le=50000)
 
