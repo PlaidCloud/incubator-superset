@@ -106,3 +106,24 @@ test('labels use a real minus sign and an explicit plus', () => {
   expect(fmt({ value: 0 })).toBe('0');
   expect(build().xAxis.axisLabel.formatter(-5)).toBe('−5');
 });
+
+test('the tooltip does not list the silent name companion series', () => {
+  const o = build({ width: 390 });
+  const html = o.tooltip.formatter([
+    {
+      seriesId: 'category-names',
+      axisValueLabel: 'Sales',
+      marker: '',
+      seriesName: 'series1',
+      value: [0, 2],
+    },
+    {
+      seriesId: 'Margin',
+      axisValueLabel: 'Sales',
+      marker: '*',
+      seriesName: 'Margin',
+      value: 300,
+    },
+  ]);
+  expect(html).toBe('Sales<br/>*Margin: 300');
+});
