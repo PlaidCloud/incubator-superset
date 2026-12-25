@@ -195,8 +195,9 @@ class TestGenerateExploreLink:
             )
 
         assert "_mcp_warnings" not in result.data["form_data"]
-        cached = mock_create_form_data.call_args
-        assert "_mcp_warnings" not in str(cached)
+        assert result.data["warnings"] == [
+            "order_by was ignored: it only applies to bar charts."
+        ]
 
     @patch("superset.daos.dataset.DatasetDAO.find_by_id")
     @patch(

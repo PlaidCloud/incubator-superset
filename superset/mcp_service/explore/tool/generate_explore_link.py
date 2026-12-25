@@ -151,7 +151,7 @@ async def generate_explore_link(
             form_data = map_config_to_form_data(
                 normalized_config, dataset_id=request.dataset_id
             )
-            form_data.pop("_mcp_warnings", None)
+            warnings = form_data.pop("_mcp_warnings", [])
 
         # Add datasource to form_data for consistency with generate_chart
         # Only set if not already present to avoid overwriting
@@ -196,6 +196,7 @@ async def generate_explore_link(
             "url": explore_url,
             "form_data": form_data,
             "form_data_key": form_data_key,
+            "warnings": warnings,
             "error": None,
         }
 
