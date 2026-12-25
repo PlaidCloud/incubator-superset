@@ -280,6 +280,7 @@ class TestNormalizeColumnNames:
         normalized = DatasetValidator.normalize_column_names(config, dataset_id=18)
 
         assert normalized.x.name == "ProductLine"
+        assert normalized.order_by is not None
         assert normalized.order_by.column == "ProductLine"
 
     @patch.object(DatasetValidator, "_get_dataset_context")
