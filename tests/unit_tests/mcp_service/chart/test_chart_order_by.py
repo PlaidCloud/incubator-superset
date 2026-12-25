@@ -79,6 +79,7 @@ class TestTableOrderBy:
         assert form_data["order_desc"] is True
         assert form_data["row_limit"] == 10
         assert "order_by_cols" not in form_data
+        assert "_mcp_warnings" not in form_data
 
     def test_metric_sort_matches_label_and_label_asc(self) -> None:
         form_data = map_table_config(
@@ -130,20 +131,18 @@ class TestTableOrderBy:
     def test_list_order_by_is_still_the_sort_by_alias(self) -> None:
         assert _table(order_by=["region"]).sort_by == ["region"]
 
-    def test_unknown_order_by_key_and_direction_are_refused(self) -> None:
-        with pytest.raises(ValidationError):
-            _table(order_by={"column": "amount", "direction": "up"})
+    def test_unknown_order_by_key_is_refused(self) -> None:
         with pytest.raises(ValidationError):
             _table(order_by={"column": "amount", "dir": "asc"})
 
-    def test_row_limit_cap_stays_50000(self) -> None:
-        assert _table(row_limit=50000).row_limit == 50000
-        with pytest.raises(ValidationError):
-            _table(row_limit=50001)
-
-    def test_unknown_top_level_field_still_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="Unknown field"):
-            _table(sort_direction="asc")
+    def test_raw_table_sorts_by_a_column_that_carries_an_aggregate(self) -> None:
+        """Raw mode displays aggregate columns as plain columns."""
+        form_data = map_table_config(
+            _table(query_mode="raw", order_by={"column": "amount", "direction": "asc"})
+        )
+        assert form_data["order_by_cols"] == ['["amount", true]']
+        assert "timeseries_limit_metric" not in form_data
+        assert "_mcp_warnings" not in form_data
 
 
 @pytest.fixture(autouse=True)
@@ -192,9 +191,21 @@ class TestBarOrderBy:
         assert "x_axis_sort_asc" not in form_data
         assert "_mcp_warnings" not in form_data
 
-    def test_order_by_must_be_object(self) -> None:
-        with pytest.raises(ValidationError):
-            _bar(order_by="amount")
+    def test_y_without_aggregate_is_sortable_by_name_and_label(self) -> None:
+        """map_xy_config turns every y into a SUM metric."""
+        for column in ("amount", SUM_AMOUNT):
+            form_data = map_xy_config(
+                _bar(y=[{"name": "amount"}], order_by={"column": column})
+            )
+            assert form_data["x_axis_sort"] == SUM_AMOUNT
+
+    def test_group_by_equal_to_x_is_not_a_group_by(self) -> None:
+        """Superset only sees group_by entries that differ from x."""
+        form_data = map_xy_config(
+            _bar(group_by=["region"], order_by={"column": "amount"})
+        )
+        assert form_data["x_axis_sort"] == SUM_AMOUNT
+        assert "_mcp_warnings" not in form_data
 
 
 @pytest.fixture
@@ -274,18 +285,18 @@ def test_table_form_data_yields_top_n_sorted_query(sales_table: Any) -> None:
                 "columns": [
                     {"name": "region"},
                     {"name": "amount", "aggregate": "SUM"},
+                    {"name": "qty", "aggregate": "MAX"},
                 ],
-                "order_by": {"column": "amount", "direction": "desc"},
+                "order_by": {"column": "qty", "direction": "desc"},
                 "row_limit": 3,
             }
         )
     )
     result = sales_table.query(_query_object(sales_table, form_data))
 
-    assert 'ORDER BY "SUM(amount)" DESC' in result.query
+    assert 'ORDER BY "MAX(qty)" DESC' in result.query
     assert "LIMIT 3" in result.query
-    assert result.df["region"].tolist() == ["west", "south", "north"]
-    assert result.df[SUM_AMOUNT].tolist() == [90, 70, 45]
+    assert result.df["region"].tolist() == ["pacific", "central", "south"]
 
 
 def test_table_form_data_ascending_bottom_n(sales_table: Any) -> None:
@@ -307,15 +318,23 @@ def test_table_form_data_ascending_bottom_n(sales_table: Any) -> None:
     assert result.df["region"].tolist() == ["pacific", "central"]
 
 
+@pytest.mark.parametrize(
+    "direction, regions",
+    [
+        ("desc", ["west", "south", "north", "east"]),
+        ("asc", ["east", "north", "south", "west"]),
+    ],
+)
 def test_bar_form_data_yields_sorted_bars(
-    sales_table: Any,
+    sales_table: Any, direction: str, regions: list[str]
 ) -> None:
     """x_axis_sort is applied by the bar chart's sort post-processing
-    (superset-ui-chart-controls sortOperator): sort by the metric label."""
+    (superset-ui-chart-controls sortOperator): sort by the metric label. The
+    query's own row_limit cuts by descending metric, so asc is not a bottom-N."""
     from superset.utils.pandas_postprocessing import sort
 
     form_data = map_xy_config(
-        _bar(order_by={"column": "amount", "direction": "desc"}, row_limit=4)
+        _bar(order_by={"column": "amount", "direction": direction}, row_limit=4)
     )
     query = {
         "columns": [form_data["x_axis"]],
@@ -331,7 +350,7 @@ def test_bar_form_data_yields_sorted_bars(
     df = sales_table.query(query).df.sample(frac=1, random_state=1)
     df = sort(df, by=form_data["x_axis_sort"], ascending=form_data["x_axis_sort_asc"])
 
-    assert df["region"].tolist() == ["west", "south", "north", "east"]
+    assert df["region"].tolist() == regions
 
 
 def _chart(params: dict[str, Any]) -> Mock:

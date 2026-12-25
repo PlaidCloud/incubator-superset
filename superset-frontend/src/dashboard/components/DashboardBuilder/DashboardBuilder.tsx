@@ -459,7 +459,7 @@ const DashboardBuilder = () => {
 
   const showFilterBar = !editMode && nativeFiltersEnabled;
   const { ref: wrapperRef, width: wrapperWidth } =
-    useResizeDetector<HTMLDivElement>();
+    useResizeDetector<HTMLDivElement>({ handleHeight: false });
   // The filter bar renders only once the width is known, so the desktop
   // sidebar never flashes before the phone layout is chosen.
   const isMeasured = wrapperWidth !== undefined;

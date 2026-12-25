@@ -113,6 +113,22 @@ const FilterBarEmptyStateContainer = styled.div`
   margin-top: ${({ theme }) => theme.sizeUnit * 8}px;
 `;
 
+export const NoFiltersEmptyState: FC<{ canEdit: boolean }> = ({ canEdit }) => (
+  <FilterBarEmptyStateContainer>
+    <EmptyState
+      size="small"
+      title={t('No global filters are currently added')}
+      image="filter.svg"
+      description={
+        canEdit &&
+        t(
+          'Click on "Add or edit filters and controls" option in Settings to create new dashboard filters',
+        )
+      }
+    />
+  </FilterBarEmptyStateContainer>
+);
+
 const FilterControlsWrapper = styled.div`
   ${({ theme }) => `
     display: flex;
@@ -231,19 +247,7 @@ const VerticalFilterBar: FC<VerticalBarProps> = ({
         />
       </FilterControlsWrapper>
     ) : (
-      <FilterBarEmptyStateContainer>
-        <EmptyState
-          size="small"
-          title={t('No global filters are currently added')}
-          image="filter.svg"
-          description={
-            canEdit &&
-            t(
-              'Click on "Add or edit filters and controls" option in Settings to create new dashboard filters',
-            )
-          }
-        />
-      </FilterBarEmptyStateContainer>
+      <NoFiltersEmptyState canEdit={canEdit} />
     );
   }, [
     canEdit,

@@ -23,7 +23,6 @@ import reducerIndex from 'spec/helpers/reducerIndex';
 import { sliceId as chartId } from 'spec/fixtures/mockChartQueries';
 import { render, screen } from 'spec/helpers/testing-library';
 import newComponentFactory from 'src/dashboard/util/newComponentFactory';
-import { initialState } from 'src/SqlLab/fixtures';
 import { CHART_TYPE, ROW_TYPE } from 'src/dashboard/util/componentTypes';
 import { StackedGridContext } from 'src/dashboard/util/stackedGrid';
 import { GRID_GUTTER_SIZE } from 'src/dashboard/util/constants';
@@ -80,7 +79,6 @@ function renderHolder(stackedWidth: number | null, vizType = 'table') {
     combineReducers(reducerIndex),
     {
       ...mockState,
-      ...(initialState as any),
       sliceEntities: {
         ...mockState.sliceEntities,
         slices: { [chartId]: { slice_id: chartId, viz_type: vizType } },

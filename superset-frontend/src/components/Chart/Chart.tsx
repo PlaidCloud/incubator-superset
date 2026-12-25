@@ -178,6 +178,12 @@ const LoadingDiv = styled.div`
   transform: translate(-50%, -50%);
 `;
 
+// Measured heights of the antd skeleton: the padding and title block above the
+// paragraph, and one paragraph row with its gap.
+const SKELETON_CHROME_PX = 64;
+const SKELETON_ROW_PX = 28;
+const SKELETON_MAX_ROWS = 4;
+
 const SkeletonDiv = styled.div<{ height: number }>`
   width: 100%;
   height: ${p => p.height}px;
@@ -339,13 +345,22 @@ class Chart extends PureComponent<ChartProps, {}> {
 
     if (this.props.dashboardId) {
       const { height } = this.props;
-      // Title bar plus 4 rows fill a 160px tile; fewer rows on shorter tiles.
+      // As many rows as fit the tile: 3 in a 160px tile.
       const skeletonRows = Math.max(
         0,
-        Math.min(4, Math.floor((height - 64) / 28)),
+        Math.min(
+          SKELETON_MAX_ROWS,
+          Math.floor((height - SKELETON_CHROME_PX) / SKELETON_ROW_PX),
+        ),
       );
       return (
-        <SkeletonDiv role="status" aria-label={message} height={height}>
+        // The screenshot and report webdriver waits for `.loading` to detach.
+        <SkeletonDiv
+          className="loading"
+          role="status"
+          aria-label={message}
+          height={height}
+        >
           <Skeleton active paragraph={{ rows: skeletonRows }} />
         </SkeletonDiv>
       );

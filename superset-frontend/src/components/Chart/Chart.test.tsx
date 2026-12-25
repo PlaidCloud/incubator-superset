@@ -123,7 +123,10 @@ test('does not show the retry tile outside dashboards', () => {
 test('shows a skeleton while a dashboard chart loads', () => {
   render(<Chart {...baseProps} dashboardId={7} chartStatus="loading" />);
 
-  expect(screen.getByRole('status')).toBeInTheDocument();
+  const status = screen.getByRole('status');
+  expect(status.querySelector('.ant-skeleton')).toBeInTheDocument();
+  // The screenshot and report webdriver waits for `.loading` to detach.
+  expect(status).toHaveClass('loading');
 });
 
 test('the dashboard loading skeleton never exceeds the tile height', () => {

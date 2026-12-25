@@ -110,7 +110,7 @@ def update_chart_preview(
             new_form_data = map_config_to_form_data(
                 config, dataset_id=request.dataset_id
             )
-            new_form_data.pop("_mcp_warnings", None)
+            warnings = new_form_data.pop("_mcp_warnings", [])
 
             # Preserve adhoc filters from the previous cached form_data
             # when the new config doesn't explicitly specify filters
@@ -164,6 +164,7 @@ def update_chart_preview(
                 "updated": True,
             },
             "error": None,
+            "warnings": warnings,
             # Enhanced fields for better LLM integration
             "previews": previews,
             "capabilities": capabilities.model_dump() if capabilities else None,

@@ -30,7 +30,6 @@ from superset.constants import NO_TIME_RANGE
 from superset.mcp_service.chart.schemas import (
     BigNumberChartConfig,
     ChartCapabilities,
-    ChartOrderBy,
     ChartSemantics,
     ColumnRef,
     FilterConfig,
@@ -469,8 +468,7 @@ def map_table_config(config: TableChartConfig) -> Dict[str, Any]:
     if config.sort_by:
         form_data["order_by_cols"] = config.sort_by
 
-    if config.order_by:
-        _apply_table_order_by(form_data, config, config.order_by)
+    _apply_table_order_by(form_data, config)
 
     form_data["row_limit"] = config.row_limit
 
@@ -482,41 +480,47 @@ def _metric_label(metric: Dict[str, Any] | str) -> str:
 
 
 def _find_metric(columns: list[ColumnRef], name: str) -> Dict[str, Any] | str | None:
-    """Return the metric object of the metric column matching name or label."""
+    """Return the metric object of the column matching name or label."""
     for col in columns:
-        if col.is_metric:
-            metric = create_metric_object(col)
-            if name in (col.name, col.label, _metric_label(metric)):
-                return metric
+        metric = create_metric_object(col)
+        if name in (col.name, col.label, _metric_label(metric)):
+            return metric
     return None
 
 
-def _apply_table_order_by(
-    form_data: Dict[str, Any], config: TableChartConfig, order: ChartOrderBy
-) -> None:
+def _apply_table_order_by(form_data: Dict[str, Any], config: TableChartConfig) -> None:
     """Map order_by onto the controls Superset's table query actually honors.
 
     Aggregate tables sort via ``timeseries_limit_metric`` + ``order_desc``; the
     table query builder overrides ``order_by_cols`` with the first metric there.
     ``order_by_cols`` only takes effect in raw mode.
     """
+    order = config.order_by
+    if not order:
+        return
     column = order.column
     ascending = order.direction == "asc"
+    is_aggregate = form_data.get("query_mode") == "aggregate"
 
-    if form_data.get("query_mode") == "aggregate":
-        metric = _find_metric(config.columns, column)
+    if is_aggregate:
+        metric = _find_metric([c for c in config.columns if c.is_metric], column)
         if metric is not None:
             form_data["timeseries_limit_metric"] = metric
             form_data["order_desc"] = not ascending
             return
 
-    if not any(col.name == column for col in config.columns if not col.is_metric):
+    # Raw mode displays every column as is, aggregate settings are ignored
+    if not any(
+        col.name == column
+        for col in config.columns
+        if not is_aggregate or not col.is_metric
+    ):
         raise ValueError(
             f"order_by column '{column}' is not in this chart. "
             "Use a group-by column or a listed metric."
         )
     form_data["order_by_cols"] = [json.dumps([column, ascending])]
-    if form_data.get("query_mode") == "aggregate":
+    if is_aggregate:
         form_data.setdefault("_mcp_warnings", []).append(
             f"order_by '{column}' is a group-by column; Superset sorts aggregate "
             "tables by a metric, so the sort is ignored. Sort by a metric column."
@@ -742,9 +746,10 @@ def _apply_xy_order_by(form_data: Dict[str, Any], config: XYChartConfig) -> None
     order = config.order_by
     if not order:
         return
-    warnings = form_data.setdefault("_mcp_warnings", [])
     if config.kind != "bar":
-        warnings.append("order_by was ignored: it only applies to bar charts.")
+        form_data.setdefault("_mcp_warnings", []).append(
+            "order_by was ignored: it only applies to bar charts."
+        )
         return
     column = order.column
     if column == config.x.name:
@@ -759,8 +764,8 @@ def _apply_xy_order_by(form_data: Dict[str, Any], config: XYChartConfig) -> None
         sort_key = _metric_label(metric)
     form_data["x_axis_sort"] = sort_key
     form_data["x_axis_sort_asc"] = order.direction == "asc"
-    if config.group_by:
-        warnings.append(
+    if form_data.get("groupby"):
+        form_data.setdefault("_mcp_warnings", []).append(
             "order_by has no effect with group_by: Superset sorts bars by a "
             "single series only."
         )

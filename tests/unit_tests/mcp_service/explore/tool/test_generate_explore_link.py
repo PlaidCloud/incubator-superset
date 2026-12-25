@@ -172,6 +172,37 @@ class TestGenerateExploreLink:
         "superset.mcp_service.commands.create_form_data.MCPCreateFormDataCommand.run"
     )
     @pytest.mark.asyncio
+    async def test_explore_form_data_has_no_mapping_warnings(
+        self, mock_create_form_data, mock_find_dataset, mcp_server
+    ):
+        """order_by on a line chart warns while mapping; the warning is not
+        part of the form_data handed to Explore."""
+        mock_create_form_data.return_value = "key"
+        mock_find_dataset.return_value = _mock_dataset(id=1)
+
+        config = XYChartConfig(
+            chart_type="xy",
+            x=ColumnRef(name="date"),
+            y=[ColumnRef(name="sales", aggregate="SUM")],
+            kind="line",
+            order_by={"column": "sales"},
+        )
+        request = GenerateExploreLinkRequest(dataset_id="1", config=config)
+
+        async with Client(mcp_server) as client:
+            result = await client.call_tool(
+                "generate_explore_link", {"request": request.model_dump()}
+            )
+
+        assert "_mcp_warnings" not in result.data["form_data"]
+        cached = mock_create_form_data.call_args
+        assert "_mcp_warnings" not in str(cached)
+
+    @patch("superset.daos.dataset.DatasetDAO.find_by_id")
+    @patch(
+        "superset.mcp_service.commands.create_form_data.MCPCreateFormDataCommand.run"
+    )
+    @pytest.mark.asyncio
     async def test_generate_line_chart_explore_link(
         self, mock_create_form_data, mock_find_dataset, mcp_server
     ):

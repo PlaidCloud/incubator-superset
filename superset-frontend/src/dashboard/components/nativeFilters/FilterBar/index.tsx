@@ -76,7 +76,7 @@ import {
 import { createFilterKey, updateFilterKey } from './keyValue';
 import ActionButtons from './ActionButtons';
 import Horizontal from './Horizontal';
-import Vertical from './Vertical';
+import Vertical, { NoFiltersEmptyState } from './Vertical';
 import FilterControls from './FilterControls/FilterControls';
 import {
   useSelectFiltersInScope,
@@ -636,10 +636,9 @@ const FilterBar: FC<FiltersBarProps> = ({
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const sheetTriggerRef = useRef<HTMLElement | null>(null);
-  const appliedFilterCount = nativeFilterValues.filter(filter => {
-    const value = dataMaskApplied[filter.id]?.filterState?.value;
-    return value != null && !(Array.isArray(value) && value.length === 0);
-  }).length;
+  const appliedFilterCount = nativeFilterValues.filter(
+    filter => extractLabel(dataMaskApplied[filter.id]?.filterState) !== null,
+  ).length;
 
   const compactComponent = compact ? (
     <>
@@ -665,6 +664,9 @@ const FilterBar: FC<FiltersBarProps> = ({
         forceRender
         onClose={() => {
           setDataMaskSelected(() => dataMaskApplied);
+          setPendingCustomizationDataMasks({});
+          dispatch(clearAllPendingChartCustomizations());
+          setHasClearedChartCustomizations(false);
           setSheetOpen(false);
         }}
         afterOpenChange={open => {
@@ -686,17 +688,21 @@ const FilterBar: FC<FiltersBarProps> = ({
           />
         }
       >
-        <FilterControls
-          orientation={FilterBarOrientation.Vertical}
-          dataMaskSelected={dataMaskSelected}
-          onFilterSelectionChange={handleFilterSelectionChange}
-          onPendingCustomizationDataMaskChange={
-            handlePendingCustomizationDataMaskChange
-          }
-          chartCustomizationValues={chartCustomizationValues}
-          clearAllTriggers={clearAllTriggers}
-          onClearAllComplete={handleClearAllComplete}
-        />
+        {filterValues.length > 0 || chartCustomizationValues.length > 0 ? (
+          <FilterControls
+            orientation={FilterBarOrientation.Vertical}
+            dataMaskSelected={dataMaskSelected}
+            onFilterSelectionChange={handleFilterSelectionChange}
+            onPendingCustomizationDataMaskChange={
+              handlePendingCustomizationDataMaskChange
+            }
+            chartCustomizationValues={chartCustomizationValues}
+            clearAllTriggers={clearAllTriggers}
+            onClearAllComplete={handleClearAllComplete}
+          />
+        ) : (
+          <NoFiltersEmptyState canEdit={canEdit} />
+        )}
       </Drawer>
     </>
   ) : null;

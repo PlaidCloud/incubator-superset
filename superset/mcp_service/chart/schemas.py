@@ -1043,7 +1043,7 @@ class TableChartConfig(UnknownFieldCheckMixin):
 
     @model_validator(mode="before")
     @classmethod
-    def list_order_by_is_sort_by(cls, data: Any) -> Any:
+    def move_list_order_by_to_sort_by(cls, data: Any) -> Any:
         """A list-valued 'order_by' is the legacy alias of 'sort_by'."""
         if isinstance(data, dict) and isinstance(data.get("order_by"), list):
             data = {**data, "sort_by": data["order_by"]}
