@@ -56,7 +56,7 @@ jest.mock('src/dashboard/actions/dashboardState', () => ({
   setDirectPathToChild: jest.fn(),
 }));
 jest.mock('src/components/ResizableSidebar/useStoredSidebarWidth');
-let mockWrapperWidth: number | undefined;
+let mockWrapperWidth: number | undefined = 1200;
 jest.mock('react-resize-detector', () => ({
   ...jest.requireActual('react-resize-detector'),
   useResizeDetector: () => ({
@@ -566,6 +566,35 @@ test.each([
       String(compact),
     );
     expect(!!queryByTestId('dashboard-filters-panel')).toBe(!compact);
-    mockWrapperWidth = undefined;
+    mockWrapperWidth = 1200;
   },
 );
+
+test('renders no filter bar until the dashboard width is measured', () => {
+  mockWrapperWidth = undefined;
+  jest.spyOn(useNativeFiltersModule, 'useNativeFilters').mockReturnValue({
+    showDashboard: true,
+    missingInitialFilters: [],
+    dashboardFiltersOpen: true,
+    toggleDashboardFiltersOpen: jest.fn(),
+    nativeFiltersEnabled: true,
+  });
+  (useStoredSidebarWidth as jest.Mock).mockImplementation(() => [
+    100,
+    jest.fn(),
+  ]);
+
+  const { queryByTestId } = render(<DashboardBuilder />, {
+    useRedux: true,
+    store: storeWithState({
+      ...mockState,
+      dashboardLayout: undoableDashboardLayout,
+    }),
+    useDnd: true,
+    useTheme: true,
+  });
+
+  expect(queryByTestId('mock-filter-bar')).not.toBeInTheDocument();
+  expect(queryByTestId('dashboard-filters-panel')).not.toBeInTheDocument();
+  mockWrapperWidth = 1200;
+});

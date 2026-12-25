@@ -35,27 +35,34 @@ jest.mock('./FilterControls/FilterControls', () => ({
   default: ({
     orientation,
     onFilterSelectionChange,
+    dataMaskSelected,
   }: {
     orientation: string;
     onFilterSelectionChange: (filter: object, dataMask: object) => void;
+    dataMaskSelected: Record<string, { filterState?: { value?: string[] } }>;
   }) => (
-    <button
-      type="button"
-      data-orientation={orientation}
-      onClick={() =>
-        onFilterSelectionChange(
-          { id: 'NATIVE_FILTER-region' },
-          {
-            filterState: { value: ['West'] },
-            extraFormData: {
-              filters: [{ col: 'region', op: 'IN', val: ['West'] }],
+    <>
+      <span data-test="selected-value">
+        {String(dataMaskSelected['NATIVE_FILTER-region']?.filterState?.value)}
+      </span>
+      <button
+        type="button"
+        data-orientation={orientation}
+        onClick={() =>
+          onFilterSelectionChange(
+            { id: 'NATIVE_FILTER-region' },
+            {
+              filterState: { value: ['West'] },
+              extraFormData: {
+                filters: [{ col: 'region', op: 'IN', val: ['West'] }],
+              },
             },
-          },
-        )
-      }
-    >
-      Pick West
-    </button>
+          )
+        }
+      >
+        Pick West
+      </button>
+    </>
   ),
 }));
 
@@ -161,6 +168,27 @@ test('Escape closes the sheet without applying and focus returns to Filters', as
   expect(updateDataMask).not.toHaveBeenCalled();
   expect(screen.getByTestId('filter-bar-sheet-trigger')).toHaveFocus();
   updateDataMask.mockRestore();
+});
+
+test('Escape discards unapplied selections so reopening shows the applied state', async () => {
+  renderCompact(['East']);
+  await openSheet();
+  expect(screen.getByTestId('selected-value')).toHaveTextContent('East');
+  await act(async () => {
+    userEvent.click(screen.getByText('Pick West'));
+  });
+  expect(screen.getByTestId('selected-value')).toHaveTextContent('West');
+
+  await act(async () => {
+    fireEvent.keyDown(screen.getByRole('dialog'), {
+      key: 'Escape',
+      keyCode: 27,
+    });
+    jest.advanceTimersByTime(500);
+  });
+  await openSheet();
+
+  expect(screen.getByTestId('selected-value')).toHaveTextContent('East');
 });
 
 test('Apply filters applies once and closes the sheet', async () => {

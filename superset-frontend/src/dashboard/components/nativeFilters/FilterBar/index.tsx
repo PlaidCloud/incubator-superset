@@ -663,7 +663,10 @@ const FilterBar: FC<FiltersBarProps> = ({
         title={t('Filters')}
         open={sheetOpen}
         forceRender
-        onClose={() => setSheetOpen(false)}
+        onClose={() => {
+          setDataMaskSelected(() => dataMaskApplied);
+          setSheetOpen(false);
+        }}
         afterOpenChange={open => {
           if (!open) sheetTriggerRef.current?.focus();
         }}

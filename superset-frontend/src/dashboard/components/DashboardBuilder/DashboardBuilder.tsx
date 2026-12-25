@@ -138,8 +138,9 @@ const DashboardContentWrapper = styled.div`
       & .dashboard-component-tabs {
         box-shadow: 0 ${theme.sizeUnit}px ${theme.sizeUnit}px 0
           ${addAlpha(theme.colorBorderSecondary, 0.1)};
-        padding-left: ${theme.sizeUnit *
-        2}px; /* note this is added to tab-level padding, to match header */
+        padding-left: ${
+          theme.sizeUnit * 2
+        }px; /* note this is added to tab-level padding, to match header */
       }
 
       .dropdown-toggle.btn.btn-primary .caret {
@@ -292,12 +293,14 @@ const StyledDashboardContent = styled.div<{
       margin: ${theme.sizeUnit * 4}px;
       margin-left: ${marginLeft}px;
 
-      ${editMode &&
-      `
+      ${
+        editMode &&
+        `
       max-width: calc(100% - ${
         BUILDER_SIDEPANEL_WIDTH + theme.sizeUnit * 16
       }px);
-    `}
+    `
+      }
 
       /* this is the ParentSize wrapper */
     & > div:first-child {
@@ -460,10 +463,11 @@ const DashboardBuilder = () => {
   const showFilterBar = !editMode && nativeFiltersEnabled;
   const { ref: wrapperRef, width: wrapperWidth } =
     useResizeDetector<HTMLDivElement>();
+  // The filter bar renders only once the width is known, so the desktop
+  // sidebar never flashes before the phone layout is chosen.
+  const isMeasured = wrapperWidth !== undefined;
   const isCompact =
-    !editMode &&
-    wrapperWidth !== undefined &&
-    wrapperWidth < STACKED_GRID_MAX_WIDTH;
+    !editMode && isMeasured && wrapperWidth < STACKED_GRID_MAX_WIDTH;
 
   const offset =
     FILTER_BAR_HEADER_HEIGHT +
@@ -517,7 +521,7 @@ const DashboardBuilder = () => {
     () => (
       <>
         {!hideDashboardHeader && <DashboardHeader />}
-        {showFilterBar && isCompact && (
+        {showFilterBar && isMeasured && isCompact && (
           <FilterBar
             orientation={FilterBarOrientation.Vertical}
             compact
@@ -525,6 +529,7 @@ const DashboardBuilder = () => {
           />
         )}
         {showFilterBar &&
+          isMeasured &&
           !isCompact &&
           filterBarOrientation === FilterBarOrientation.Horizontal && (
             <FilterBar
@@ -537,6 +542,7 @@ const DashboardBuilder = () => {
     [
       hideDashboardHeader,
       showFilterBar,
+      isMeasured,
       isCompact,
       filterBarOrientation,
       isReport,
@@ -629,6 +635,7 @@ const DashboardBuilder = () => {
 
   const isVerticalFilterBarVisible =
     showFilterBar &&
+    isMeasured &&
     !isCompact &&
     filterBarOrientation === FilterBarOrientation.Vertical;
   const headerFilterBarWidth = isVerticalFilterBarVisible
