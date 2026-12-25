@@ -41,8 +41,9 @@ import {
   ChartCustomization,
   ChartCustomizationDivider,
 } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import { styled } from '@apache-superset/core/theme';
-import { Constants } from '@superset-ui/core/components';
+import { Badge, Button, Constants, Drawer } from '@superset-ui/core/components';
 import { useHistory } from 'react-router-dom';
 import { updateDataMask, removeDataMask } from 'src/dataMask/actions';
 import {
@@ -75,7 +76,8 @@ import {
 import { createFilterKey, updateFilterKey } from './keyValue';
 import ActionButtons from './ActionButtons';
 import Horizontal from './Horizontal';
-import Vertical from './Vertical';
+import Vertical, { NoFiltersEmptyState } from './Vertical';
+import FilterControls from './FilterControls/FilterControls';
 import {
   useSelectFiltersInScope,
   useChartCustomizationConfiguration,
@@ -85,6 +87,16 @@ import {
 // render fully due to encapsulated logics
 const HiddenFilterBar = styled.div`
   display: none;
+`;
+
+const CompactTrigger = styled.div`
+  padding: ${({ theme }) => theme.sizeUnit * 2}px
+    ${({ theme }) => theme.sizeUnit * 4}px;
+  background: ${({ theme }) => theme.colorBgContainer};
+
+  & .ant-badge {
+    margin-inline-start: ${({ theme }) => theme.sizeUnit * 2}px;
+  }
 `;
 
 const EXCLUDED_URL_PARAMS: string[] = [
@@ -160,6 +172,7 @@ const publishDataMask = debounce(
 const FilterBar: FC<FiltersBarProps> = ({
   orientation = FilterBarOrientation.Vertical,
   verticalConfig,
+  compact = false,
   hidden = false,
 }) => {
   const history = useHistory();
@@ -621,8 +634,82 @@ const FilterBar: FC<FiltersBarProps> = ({
     ],
   );
 
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetTriggerRef = useRef<HTMLElement | null>(null);
+  const appliedFilterCount = nativeFilterValues.filter(
+    filter => extractLabel(dataMaskApplied[filter.id]?.filterState) !== null,
+  ).length;
+
+  const compactComponent = compact ? (
+    <>
+      <CompactTrigger>
+        <Button
+          block
+          buttonStyle="tertiary"
+          data-test="filter-bar-sheet-trigger"
+          onClick={event => {
+            sheetTriggerRef.current = event.currentTarget;
+            setSheetOpen(true);
+          }}
+        >
+          {t('Filters')}
+          <Badge count={appliedFilterCount} />
+        </Button>
+      </CompactTrigger>
+      <Drawer
+        placement="bottom"
+        height="85vh"
+        title={t('Filters')}
+        open={sheetOpen}
+        forceRender
+        onClose={() => {
+          setDataMaskSelected(() => dataMaskApplied);
+          setPendingCustomizationDataMasks({});
+          dispatch(clearAllPendingChartCustomizations());
+          setHasClearedChartCustomizations(false);
+          setSheetOpen(false);
+        }}
+        afterOpenChange={open => {
+          if (!open) sheetTriggerRef.current?.focus();
+        }}
+        footer={
+          <ActionButtons
+            filterBarOrientation={FilterBarOrientation.Vertical}
+            onApply={() => {
+              handleApply();
+              setSheetOpen(false);
+            }}
+            onClearAll={handleClearAll}
+            dataMaskSelected={dataMaskSelected}
+            dataMaskApplied={dataMaskApplied}
+            isApplyDisabled={isApplyDisabled}
+            chartCustomizationItems={chartCustomizationValues}
+            hasOutOfScopeRequiredFilters={hasOutOfScopeRequiredFilters}
+          />
+        }
+      >
+        {filterValues.length > 0 || chartCustomizationValues.length > 0 ? (
+          <FilterControls
+            orientation={FilterBarOrientation.Vertical}
+            dataMaskSelected={dataMaskSelected}
+            onFilterSelectionChange={handleFilterSelectionChange}
+            onPendingCustomizationDataMaskChange={
+              handlePendingCustomizationDataMaskChange
+            }
+            chartCustomizationValues={chartCustomizationValues}
+            clearAllTriggers={clearAllTriggers}
+            onClearAllComplete={handleClearAllComplete}
+          />
+        ) : (
+          <NoFiltersEmptyState canEdit={canEdit} />
+        )}
+      </Drawer>
+    </>
+  ) : null;
+
   const filterBarComponent =
-    orientation === FilterBarOrientation.Horizontal ? (
+    compactComponent ??
+    (orientation === FilterBarOrientation.Horizontal ? (
       <Horizontal
         actions={actions}
         canEdit={canEdit}
@@ -658,7 +745,7 @@ const FilterBar: FC<FiltersBarProps> = ({
         clearAllTriggers={clearAllTriggers}
         onClearAllComplete={handleClearAllComplete}
       />
-    ) : null;
+    ) : null);
 
   return hidden ? (
     <HiddenFilterBar>{filterBarComponent}</HiddenFilterBar>

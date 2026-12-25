@@ -24,6 +24,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useContext,
   memo,
   RefObject,
 } from 'react';
@@ -44,7 +45,11 @@ import IconButton from 'src/dashboard/components/IconButton';
 import BackgroundStyleDropdown from 'src/dashboard/components/menu/BackgroundStyleDropdown';
 import WithPopoverMenu from 'src/dashboard/components/menu/WithPopoverMenu';
 import backgroundStyleOptions from 'src/dashboard/util/backgroundStyleOptions';
-import { BACKGROUND_TRANSPARENT } from 'src/dashboard/util/constants';
+import {
+  BACKGROUND_TRANSPARENT,
+  GRID_GUTTER_SIZE,
+} from 'src/dashboard/util/constants';
+import { StackedGridContext } from 'src/dashboard/util/stackedGrid';
 import { isEmbedded } from 'src/dashboard/util/isEmbedded';
 import { EMPTY_CONTAINER_Z_INDEX } from 'src/dashboard/constants';
 import { isCurrentUserBot } from 'src/utils/isBot';
@@ -78,8 +83,8 @@ export type RowProps = {
   onChangeTab: (args: { pathToTabIndex: string[] }) => void;
 };
 
-const GridRow = styled.div<{ editMode: boolean }>`
-  ${({ theme, editMode }) => css`
+const GridRow = styled.div<{ editMode: boolean; stacked: boolean }>`
+  ${({ theme, editMode, stacked }) => css`
     position: relative;
     display: flex;
     flex-direction: row;
@@ -89,8 +94,34 @@ const GridRow = styled.div<{ editMode: boolean }>`
     height: fit-content;
 
     & > :not(:last-child):not(.hover-menu) {
-      ${!editMode && `margin-right: ${(theme.sizeUnit + 1) * 2}px;`}
+      ${!editMode && !stacked && `margin-right: ${(theme.sizeUnit + 1) * 2}px;`}
     }
+
+    ${stacked &&
+    css`
+      flex-wrap: wrap;
+      gap: ${GRID_GUTTER_SIZE}px;
+
+      & > .dragdroppable {
+        flex: 0 0 100%;
+        min-width: 0;
+        &.dashboard-chart-half-width {
+          flex-basis: calc(50% - ${GRID_GUTTER_SIZE / 2}px);
+        }
+      }
+
+      & .resizable-container {
+        width: 100% !important;
+        max-width: 100% !important;
+      }
+
+      & [data-test-viz-type='table'] table tr > :first-child {
+        position: sticky;
+        inset-inline-start: 0;
+        z-index: 1;
+        background: ${theme.colorBgContainer};
+      }
+    `}
 
     & .empty-droptarget {
       position: relative;
@@ -154,6 +185,7 @@ const Row = memo((props: RowProps) => {
     parentId,
   } = props;
 
+  const stacked = useContext(StackedGridContext) !== null;
   const [isFocused, setIsFocused] = useState(false);
   const [isInView, setIsInView] = useState(false);
   const [hoverMenuHovered, setHoverMenuHovered] = useState(false);
@@ -307,6 +339,7 @@ const Row = memo((props: RowProps) => {
           data-test={`grid-row-${backgroundStyle.className}`}
           ref={containerRef}
           editMode={editMode}
+          stacked={stacked}
         >
           {editMode && (
             <Droppable
@@ -415,6 +448,7 @@ const Row = memo((props: RowProps) => {
       remainColumnCount,
       rowComponent,
       rowItems,
+      stacked,
     ],
   );
 

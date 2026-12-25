@@ -16,7 +16,15 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useState, useMemo, useCallback, useEffect, useRef, memo } from 'react';
+import {
+  useState,
+  useMemo,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  memo,
+} from 'react';
 
 import { ResizeCallback, ResizeStartCallback } from 're-resizable';
 import cx from 'classnames';
@@ -33,6 +41,7 @@ import getChartAndLabelComponentIdFromPath from 'src/dashboard/util/getChartAndL
 import useFilterFocusHighlightStyles from 'src/dashboard/util/useFilterFocusHighlightStyles';
 import { AntdThemeProvider } from '@superset-ui/core/components';
 import { COLUMN_TYPE, ROW_TYPE } from 'src/dashboard/util/componentTypes';
+import { StackedGridContext } from 'src/dashboard/util/stackedGrid';
 import {
   GRID_BASE_UNIT,
   GRID_GUTTER_SIZE,
@@ -109,6 +118,12 @@ const ChartHolder = ({
   const chartHolderRef = useRef<HTMLDivElement | null>(null);
 
   const focusHighlightStyles = useFilterFocusHighlightStyles(chartId ?? 0);
+  const stackedWidth = useContext(StackedGridContext);
+  const isBigNumber = useSelector((state: RootState) =>
+    state.sliceEntities.slices[chartId ?? 0]?.viz_type?.startsWith(
+      'big_number',
+    ),
+  );
   const directPathToChild = useSelector(
     (state: RootState) => state.dashboardState.directPathToChild,
   );
@@ -193,6 +208,14 @@ const ChartHolder = ({
     if (isFullSize) {
       width = window.innerWidth - CHART_MARGIN;
       height = window.innerHeight - CHART_MARGIN;
+    } else if (stackedWidth !== null) {
+      const tileWidth = isBigNumber
+        ? (stackedWidth - GRID_GUTTER_SIZE) / 2
+        : stackedWidth;
+      width = Math.floor(tileWidth - CHART_MARGIN);
+      height = Math.floor(
+        (component.meta.height ?? 0) * GRID_BASE_UNIT - CHART_MARGIN,
+      );
     } else {
       width = Math.floor(
         widthMultiple * columnWidth +
@@ -208,7 +231,14 @@ const ChartHolder = ({
       chartWidth: width,
       chartHeight: height,
     };
-  }, [columnWidth, component, isFullSize, widthMultiple]);
+  }, [
+    columnWidth,
+    component,
+    isBigNumber,
+    isFullSize,
+    stackedWidth,
+    widthMultiple,
+  ]);
 
   const handleDeleteComponent = useCallback(() => {
     deleteComponent(id, parentId);
@@ -382,6 +412,11 @@ const ChartHolder = ({
       onDrop={handleComponentDrop}
       disableDragDrop={false}
       editMode={editMode}
+      className={
+        stackedWidth !== null && isBigNumber
+          ? 'dashboard-chart-half-width'
+          : undefined
+      }
     >
       {renderChild}
     </Draggable>

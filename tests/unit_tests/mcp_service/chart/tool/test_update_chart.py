@@ -992,6 +992,98 @@ class TestUpdateChartSaveWithConfig:
         mock_update_cmd_cls.assert_called_once()
 
 
+GROUP_BY_WARNING_CONFIG = {
+    "chart_type": "xy",
+    "kind": "bar",
+    "x": {"name": "region"},
+    "y": [{"name": "amount", "aggregate": "SUM"}],
+    "group_by": [{"name": "segment"}],
+    "order_by": {"column": "amount"},
+}
+
+
+class TestUpdateChartSurfacesMappingWarnings:
+    """Warnings raised while mapping the config reach the caller."""
+
+    @staticmethod
+    def _chart() -> Mock:
+        chart = Mock()
+        chart.id = 5
+        chart.datasource_id = 10
+        chart.slice_name = "Bars"
+        chart.viz_type = "echarts_timeseries_bar"
+        chart.uuid = "uuid-5"
+        chart.params = '{"viz_type": "echarts_timeseries_bar"}'
+        return chart
+
+    @patch(
+        "superset.mcp_service.chart.chart_utils.is_column_truly_temporal",
+        return_value=False,
+    )
+    @patch.object(update_chart_module, "_create_preview_url", new_callable=Mock)
+    @patch("superset.mcp_service.auth.check_chart_data_access", new_callable=Mock)
+    @patch("superset.daos.chart.ChartDAO.find_by_id", new_callable=Mock)
+    @patch("superset.db.session")
+    @pytest.mark.asyncio
+    async def test_preview_update_returns_group_by_warning(
+        self, mock_db_session, find_by_id, check_access, create_preview, mock_temporal
+    ):
+        find_by_id.return_value = self._chart()
+        check_access.return_value = DatasetValidationResult(
+            is_valid=True, dataset_id=10, dataset_name="ds", warnings=[]
+        )
+        create_preview.return_value = ("http://x/explore/?form_data_key=k", "k", [])
+
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "update_chart",
+                {"request": {"identifier": 5, "config": GROUP_BY_WARNING_CONFIG}},
+            )
+
+        assert any(
+            "no effect with group_by" in w
+            for w in result.structured_content["warnings"]
+        )
+        assert "_mcp_warnings" not in create_preview.call_args.args[1]
+
+    @patch(
+        "superset.mcp_service.chart.chart_utils.is_column_truly_temporal",
+        return_value=False,
+    )
+    @patch("superset.commands.chart.update.UpdateChartCommand", new_callable=Mock)
+    @patch("superset.mcp_service.auth.check_chart_data_access", new_callable=Mock)
+    @patch("superset.daos.chart.ChartDAO.find_by_id", new_callable=Mock)
+    @patch("superset.db.session")
+    @pytest.mark.asyncio
+    async def test_saved_update_returns_group_by_warning(
+        self, mock_db_session, find_by_id, check_access, update_cmd_cls, mock_temporal
+    ):
+        chart = self._chart()
+        find_by_id.return_value = chart
+        check_access.return_value = DatasetValidationResult(
+            is_valid=True, dataset_id=10, dataset_name="ds", warnings=[]
+        )
+        update_cmd_cls.return_value.run.return_value = chart
+
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "update_chart",
+                {
+                    "request": {
+                        "identifier": 5,
+                        "generate_preview": False,
+                        "config": GROUP_BY_WARNING_CONFIG,
+                    }
+                },
+            )
+
+        assert any(
+            "no effect with group_by" in w
+            for w in result.structured_content["warnings"]
+        )
+        assert "_mcp_warnings" not in update_cmd_cls.call_args.args[1]
+
+
 class TestUpdateChartErrorPaths:
     """Integration tests for error-handling branches in update_chart."""
 

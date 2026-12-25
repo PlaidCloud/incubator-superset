@@ -264,6 +264,26 @@ class TestNormalizeColumnNames:
         assert normalized.columns[2].name == "Sales"
 
     @patch.object(DatasetValidator, "_get_dataset_context")
+    def test_order_by_column_is_normalized_like_x(
+        self, mock_get_context, mock_dataset_context: DatasetContext
+    ) -> None:
+        mock_get_context.return_value = mock_dataset_context
+
+        config = XYChartConfig(
+            chart_type="xy",
+            x=ColumnRef(name="productline"),
+            y=[ColumnRef(name="sales", aggregate="SUM")],
+            kind="bar",
+            order_by={"column": "productline"},
+        )
+
+        normalized = DatasetValidator.normalize_column_names(config, dataset_id=18)
+
+        assert normalized.x.name == "ProductLine"
+        assert normalized.order_by is not None
+        assert normalized.order_by.column == "ProductLine"
+
+    @patch.object(DatasetValidator, "_get_dataset_context")
     def test_returns_original_when_dataset_not_found(self, mock_get_context) -> None:
         """Test that original config is returned when dataset context is unavailable."""
         mock_get_context.return_value = None
