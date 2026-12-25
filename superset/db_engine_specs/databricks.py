@@ -195,12 +195,23 @@ def monkeypatch_dialect_identifier_quoting() -> None:
         pass
 
 
+def same_identifier(requested: str | None, found: str | None) -> bool:
+    """Whether two Databricks identifiers, which ignore case, match. None is blank."""
+    return (requested or "").casefold() == (found or "").casefold()
+
+
 def monkeypatch_dialect_measure_columns() -> None:
     """
     databricks-sqlalchemy 1.x get_columns keeps only the first word of TYPE_NAME,
     so it drops the " measure" suffix the connector puts on a metric view's
-    measures. Same single cursor.columns() call and output as 1.x, plus
-    ``is_measure`` and the measure's comment.
+    measures. Same single cursor.columns() call as 1.x, plus ``is_measure`` and the
+    measure's comment.
+
+    Unlike 1.x it keeps only the rows of the requested table: the call takes LIKE
+    patterns, where the "_" in "my_schema" matches "my-schema" too. A catalog that
+    no row matches filters nothing: a server can report none, and "hive_metastore"
+    also goes by "spark_catalog". Returning no rows would make a dataset sync
+    delete the columns it has.
     """
     try:
         from databricks.sqlalchemy.dialect import (
@@ -239,14 +250,24 @@ def monkeypatch_dialect_measure_columns() -> None:
         schema: str | None = None,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
+        schema = schema or self.schema
         with self.get_connection_cursor(connection) as cur:
             rows = cur.columns(
                 catalog_name=self.catalog,
-                schema_name=schema or self.schema,
+                schema_name=schema,
                 table_name=table_name,
             ).fetchall()
+        rows = [
+            row
+            for row in rows
+            if (not schema or same_identifier(schema, row.TABLE_SCHEM))
+            and same_identifier(table_name, row.TABLE_NAME)
+        ]
+        in_catalog = [
+            row for row in rows if same_identifier(self.catalog, row.TABLE_CAT)
+        ]
         columns = []
-        for row in rows:
+        for row in in_catalog or rows:
             column = {
                 "name": row.COLUMN_NAME,
                 "type": type_map[re.split(r"\W", row.TYPE_NAME, maxsplit=1)[0].lower()],
