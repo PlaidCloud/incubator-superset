@@ -56,6 +56,14 @@ jest.mock('src/dashboard/actions/dashboardState', () => ({
   setDirectPathToChild: jest.fn(),
 }));
 jest.mock('src/components/ResizableSidebar/useStoredSidebarWidth');
+let mockWrapperWidth: number | undefined;
+jest.mock('react-resize-detector', () => ({
+  ...jest.requireActual('react-resize-detector'),
+  useResizeDetector: () => ({
+    ref: { current: null },
+    width: mockWrapperWidth,
+  }),
+}));
 
 // mock following dependent components to fix the prop warnings
 jest.mock('@superset-ui/core/components/Select/Select', () => {
@@ -95,7 +103,9 @@ jest.mock('src/dashboard/components/BuilderComponentPane', () => {
   return MockBuilderComponentPane;
 });
 jest.mock('src/dashboard/components/nativeFilters/FilterBar', () => {
-  const MockFilterBar = () => <div data-test="mock-filter-bar" />;
+  const MockFilterBar = ({ compact }: { compact?: boolean }) => (
+    <div data-test="mock-filter-bar" data-compact={String(!!compact)} />
+  );
   MockFilterBar.displayName = 'MockFilterBar';
   return MockFilterBar;
 });
@@ -521,3 +531,41 @@ test('should maintain layout when switching between tabs', async () => {
   expect(gridContainer).toBeInTheDocument();
   expect(tabPanels.length).toBeGreaterThan(0);
 });
+
+test.each([
+  [390, true],
+  [900, false],
+])(
+  'at %ipx the filter bar is a compact sheet trigger: %s',
+  (width, compact) => {
+    mockWrapperWidth = width;
+    jest.spyOn(useNativeFiltersModule, 'useNativeFilters').mockReturnValue({
+      showDashboard: true,
+      missingInitialFilters: [],
+      dashboardFiltersOpen: true,
+      toggleDashboardFiltersOpen: jest.fn(),
+      nativeFiltersEnabled: true,
+    });
+    (useStoredSidebarWidth as jest.Mock).mockImplementation(() => [
+      100,
+      jest.fn(),
+    ]);
+
+    const { getByTestId, queryByTestId } = render(<DashboardBuilder />, {
+      useRedux: true,
+      store: storeWithState({
+        ...mockState,
+        dashboardLayout: undoableDashboardLayout,
+      }),
+      useDnd: true,
+      useTheme: true,
+    });
+
+    expect(getByTestId('mock-filter-bar')).toHaveAttribute(
+      'data-compact',
+      String(compact),
+    );
+    expect(!!queryByTestId('dashboard-filters-panel')).toBe(!compact);
+    mockWrapperWidth = undefined;
+  },
+);

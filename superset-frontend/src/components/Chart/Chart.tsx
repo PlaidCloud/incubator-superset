@@ -34,7 +34,12 @@ import {
 import { styled } from '@apache-superset/core/theme';
 import type { ChartState, Datasource, ChartStatus } from 'src/explore/types';
 import { PLACEHOLDER_DATASOURCE } from 'src/dashboard/constants';
-import { EmptyState, Loading } from '@superset-ui/core/components';
+import {
+  Button,
+  EmptyState,
+  Loading,
+  Skeleton,
+} from '@superset-ui/core/components';
 import { ErrorBoundary } from 'src/components';
 import { Logger, LOG_ACTIONS_RENDER_CHART } from 'src/logger/LogUtils';
 import { URL_PARAMS } from 'src/constants';
@@ -171,6 +176,21 @@ const LoadingDiv = styled.div`
   top: 50%;
   width: 80%;
   transform: translate(-50%, -50%);
+`;
+
+const SkeletonDiv = styled.div`
+  width: 100%;
+  padding: ${({ theme }) => theme.sizeUnit * 4}px;
+`;
+
+const FailedTile = styled.div`
+  text-align: center;
+  padding: ${({ theme }) => theme.sizeUnit * 4}px;
+  color: ${({ theme }) => theme.colorText};
+
+  & > button {
+    margin-top: ${({ theme }) => theme.sizeUnit * 2}px;
+  }
 `;
 
 const ErrorContainer = styled.div<{ height: number }>`
@@ -314,6 +334,14 @@ class Chart extends PureComponent<ChartProps, {}> {
       ? t('Waiting on %s', databaseName)
       : t('Waiting on database...');
 
+    if (this.props.dashboardId) {
+      return (
+        <SkeletonDiv role="status" aria-label={message}>
+          <Skeleton active paragraph={{ rows: 4 }} />
+        </SkeletonDiv>
+      );
+    }
+
     return (
       <LoadingDiv>
         <Loading
@@ -370,6 +398,14 @@ class Chart extends PureComponent<ChartProps, {}> {
     if (chartStatus === 'failed') {
       return (
         <ErrorContainer height={height}>
+          {!!this.props.dashboardId && (
+            <FailedTile>
+              <div>{t('Could not load this chart.')}</div>
+              <Button buttonStyle="tertiary" onClick={() => this.runQuery()}>
+                {t('Try again')}
+              </Button>
+            </FailedTile>
+          )}
           {queriesResponse?.map(item =>
             this.renderErrorMessage(item as ChartErrorType),
           )}
