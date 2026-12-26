@@ -31,6 +31,7 @@ import time
 from contextvars import ContextVar
 from typing import Any, cast
 
+from authlib.jose import JsonWebToken
 from authlib.jose.errors import (
     BadSignatureError,
     DecodeError,
@@ -138,6 +139,13 @@ class DetailedJWTVerifier(JWTVerifier):
     HTTP responses always return generic errors per RFC 6750 Section 3.1.
     Controlled by MCP_JWT_DEBUG_ERRORS config flag.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # fastmcp >= 3.4.2 removed self.jwt from JWTVerifier (switched to joserfc
+        # internally). Restore it here using authlib so that load_access_token()
+        # can continue to call self.jwt.decode() with the raw verification key.
+        self.jwt = JsonWebToken([self.algorithm])
 
     async def load_access_token(self, token: str) -> AccessToken | None:  # noqa: C901
         """

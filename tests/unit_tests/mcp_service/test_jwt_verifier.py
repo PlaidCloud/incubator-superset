@@ -23,6 +23,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from authlib.jose import JsonWebToken
 from authlib.jose.errors import BadSignatureError, DecodeError, ExpiredTokenError
 
 from superset.mcp_service.jwt_verifier import (
@@ -61,6 +62,26 @@ def _reset_contextvar():
     _jwt_failure_reason.set(None)
     yield
     _jwt_failure_reason.set(None)
+
+
+@pytest.mark.asyncio
+async def test_signed_token_is_accepted_by_the_installed_fastmcp(hs256_verifier):
+    """Nothing is patched here: the tests that patch ``jwt.decode`` say nothing
+    about whether the fastmcp installed still works that way."""
+    claims = {
+        "sub": "user1",
+        "iss": "test-issuer",
+        "aud": "test-audience",
+        "exp": int(time.time()) + 3600,
+    }
+    token = JsonWebToken(["HS256"]).encode(
+        {"alg": "HS256"}, claims, "test-secret-key-for-hs256-tokens"
+    )
+
+    result = await hs256_verifier.load_access_token(token.decode())
+
+    assert result is not None, _jwt_failure_reason.get()
+    assert result.client_id == "user1"
 
 
 @pytest.mark.asyncio
