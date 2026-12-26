@@ -342,15 +342,15 @@ def _before_commit(session: Session) -> None:
                     OUTBOX.insert().values(**row, **who, created_at=created_at)
                 )
         except Exception as exc:  # pylint: disable=broad-except
-            failures.append((kind, object_id, exc))
+            failures.append((kind, object_id, _error_code(exc)))
     if failures:
-        kind, object_id, exc = failures[0]
+        kind, object_id, code = failures[0]
         logger.warning(
             "plaid change outbox: %d row(s) not written, first %s %s (%s)",
             len(failures),
             kind,
             object_id,
-            _error_code(exc),
+            code,
         )
 
 
