@@ -588,8 +588,17 @@ def test_identifier_quoting_is_applied_on_import() -> None:
 # --- Unity Catalog metric views -------------------------------------------------
 
 
-def _row(name: str, type_name: str, remarks: str | None = None) -> Any:
+def _row(
+    name: str,
+    type_name: str,
+    remarks: str | None = None,
+    table: tuple[str | None, str, str] = ("c", "s", "mv"),
+) -> Any:
+    catalog, schema, table_name = table
     return Mock(
+        TABLE_CAT=catalog,
+        TABLE_SCHEM=schema,
+        TABLE_NAME=table_name,
         COLUMN_NAME=name,
         TYPE_NAME=type_name,
         NULLABLE=1,
@@ -599,12 +608,13 @@ def _row(name: str, type_name: str, remarks: str | None = None) -> Any:
     )
 
 
-def test_dialect_get_columns_marks_measures(
+@pytest.fixture
+def stub_dialect(
     mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> tuple[Any, Any]:
     """
-    Runs without databricks-sqlalchemy: a stub module stands in for the 1.x dialect.
-    One cursor.columns() call; measures keep the bit and their comment.
+    A patched stand-in for the 1.x dialect, so these tests run without
+    databricks-sqlalchemy, and the cursor it reads from.
     """
     import sys
     import types as pytypes
@@ -625,18 +635,25 @@ def test_dialect_get_columns_marks_measures(
     monkeypatch.setitem(sys.modules, "databricks.sqlalchemy.dialect", stub)
     monkeypatch_dialect_measure_columns()
 
-    dialect = DatabricksDialect()
+    dialect: Any = DatabricksDialect()
     cursor = mocker.MagicMock()
+    dialect.get_connection_cursor = mocker.MagicMock()
+    dialect.get_connection_cursor.return_value.__enter__.return_value = cursor
+    return dialect, cursor
+
+
+def test_dialect_get_columns_marks_measures(stub_dialect: tuple[Any, Any]) -> None:
+    """One cursor.columns() call; measures keep the bit and their comment."""
+    from databricks.sqlalchemy.dialect import DatabricksDecimal
+
+    dialect, cursor = stub_dialect
     cursor.columns.return_value.fetchall.return_value = [
         _row("region", "STRING", "a dimension comment"),
         _row("Amount", "DECIMAL(18,2) measure", "Sum of revenue"),
         _row("Order Count", "BIGINT measure"),
     ]
-    get_connection_cursor = mocker.MagicMock()
-    get_connection_cursor.return_value.__enter__.return_value = cursor
-    dialect.get_connection_cursor = get_connection_cursor  # type: ignore[attr-defined]
 
-    columns = dialect.get_columns(None, "mv", schema="s")  # type: ignore[attr-defined]
+    columns = dialect.get_columns(None, "mv", schema="s")
 
     cursor.columns.assert_called_once_with(
         catalog_name="c", schema_name="s", table_name="mv"
@@ -646,7 +663,7 @@ def test_dialect_get_columns_marks_measures(
         {"name": "region", "type": types.String, **base},
         {
             "name": "Amount",
-            "type": stub.DatabricksDecimal,
+            "type": DatabricksDecimal,
             **base,
             "is_measure": True,
             "comment": "Sum of revenue",
@@ -659,6 +676,53 @@ def test_dialect_get_columns_marks_measures(
             "comment": None,
         },
     ]
+
+
+def test_dialect_get_columns_skips_tables_the_pattern_also_matches(
+    stub_dialect: tuple[Any, Any],
+) -> None:
+    """cursor.columns() takes LIKE patterns, where "_" matches any one character."""
+    dialect, cursor = stub_dialect
+    dialect.catalog = "my_catalog"
+    dialect.schema = "my_schema"
+    cursor.columns.return_value.fetchall.return_value = [
+        _row("mine", "STRING", table=("my_catalog", "my_schema", "my_table")),
+        _row("catalog", "STRING", table=("my-catalog", "my_schema", "my_table")),
+        _row("schema", "STRING", table=("my_catalog", "my-schema", "my_table")),
+        _row("table", "STRING", table=("my_catalog", "my_schema", "my-table")),
+    ]
+
+    columns = dialect.get_columns(None, "my_table")
+
+    assert [column["name"] for column in columns] == ["mine"]
+
+
+@pytest.mark.parametrize(
+    "catalog, schema, reported_catalog",
+    [
+        pytest.param("Main", "Sales", "main", id="another case"),
+        pytest.param("main", "sales", None, id="no catalog reported"),
+        pytest.param("spark_catalog", "sales", "hive_metastore", id="an alias"),
+        pytest.param(None, None, "main", id="no catalog or schema in the URI"),
+    ],
+)
+def test_dialect_get_columns_keeps_the_table_when_names_differ(
+    stub_dialect: tuple[Any, Any],
+    catalog: str | None,
+    schema: str | None,
+    reported_catalog: str | None,
+) -> None:
+    """A table left without columns would make a dataset sync delete its columns."""
+    dialect, cursor = stub_dialect
+    dialect.catalog = catalog
+    dialect.schema = schema
+    cursor.columns.return_value.fetchall.return_value = [
+        _row("region", "STRING", table=(reported_catalog, "sales", "orders")),
+    ]
+
+    columns = dialect.get_columns(None, "Orders")
+
+    assert [column["name"] for column in columns] == ["region"]
 
 
 def test_real_dialect_get_columns_marks_measures(mocker: MockerFixture) -> None:

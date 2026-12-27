@@ -216,6 +216,10 @@ def _attribution_columns(connection: sa.engine.Connection) -> dict[str, Any]:
     return columns
 
 
+def _error_code(exc: Exception) -> str:
+    return getattr(getattr(exc, "orig", None), "pgcode", None) or type(exc).__name__
+
+
 def _log_failure(action: str, obj: Any, exc: Exception) -> None:
     """Names the object without reading it: no traceback, SQL parameters or repr,
     which would carry the object's state and the editor's email."""
@@ -225,7 +229,7 @@ def _log_failure(action: str, obj: Any, exc: Exception) -> None:
         action,
         _kind_by_model().get(type(obj), type(obj).__name__),
         identity[0] if identity else None,
-        type(exc).__name__,
+        _error_code(exc),
     )
 
 
@@ -323,6 +327,7 @@ def _before_commit(session: Session) -> None:
     connection = session.connection()
     who = _attribution_columns(connection)
     created_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    failures = []
     for (kind, object_id), item in pending.items():
         # Each row has its own savepoint: a failure here must never fail, or
         # poison the transaction of, the user's save.
@@ -337,12 +342,16 @@ def _before_commit(session: Session) -> None:
                     OUTBOX.insert().values(**row, **who, created_at=created_at)
                 )
         except Exception as exc:  # pylint: disable=broad-except
-            logger.warning(
-                "plaid change outbox: row for %s %s not written (%s)",
-                kind,
-                object_id,
-                type(exc).__name__,
-            )
+            failures.append((kind, object_id, _error_code(exc)))
+    if failures:
+        kind, object_id, code = failures[0]
+        logger.warning(
+            "plaid change outbox: %d row(s) not written, first %s %s (%s)",
+            len(failures),
+            kind,
+            object_id,
+            code,
+        )
 
 
 def _after_transaction_create(session: Session, transaction: Any) -> None:
