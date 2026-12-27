@@ -431,7 +431,7 @@ def _apply_tool_search_transform(mcp_instance: Any, config: dict[str, Any]) -> N
     normalize forwarded arguments to prevent encoding errors.
 
     NOTE: ``_make_call_tool`` is a private API in FastMCP 3.x
-    (fastmcp>=3.1.0,<4.0). If FastMCP changes or removes this method
+    (fastmcp>=3.4.10,<4.0). If FastMCP changes or removes this method
     in a future major version, these subclasses will need to be updated.
     """
     from fastmcp.server.context import Context
