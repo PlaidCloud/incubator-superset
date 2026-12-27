@@ -142,7 +142,7 @@ class DetailedJWTVerifier(JWTVerifier):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # fastmcp >= 3.4.2 removed self.jwt from JWTVerifier (switched to joserfc
+        # fastmcp >= 3.4.0 removed self.jwt from JWTVerifier (switched to joserfc
         # internally). Restore it here using authlib so that load_access_token()
         # can continue to call self.jwt.decode() with the raw verification key.
         self.jwt = JsonWebToken([self.algorithm])

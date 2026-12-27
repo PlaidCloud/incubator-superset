@@ -66,8 +66,8 @@ def _reset_contextvar():
 
 @pytest.mark.asyncio
 async def test_signed_token_is_accepted_by_the_installed_fastmcp(hs256_verifier):
-    """Nothing is patched here: the tests that patch ``jwt.decode`` say nothing
-    about whether the fastmcp installed still works that way."""
+    """Nothing is patched here, so a real token goes through the real decoder
+    of the fastmcp installed."""
     claims = {
         "sub": "user1",
         "iss": "test-issuer",
