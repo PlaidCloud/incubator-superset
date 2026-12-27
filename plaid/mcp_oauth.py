@@ -209,9 +209,9 @@ def build_mcp_auth_factory(app: Any) -> Any:
             allowed_client_redirect_uris=_allowed_client_redirect_uris(app),
             valid_scopes=["openid", "profile", "email"],
             client_storage=_client_storage(),
-            # No consent screen (matches controlplane-rpc); the resource is
-            # IP-allowlisted and the upstream is a single trusted Keycloak realm.
-            require_authorization_consent=False,
+            # The page names the client that asks and where the sign-in goes. Not
+            # "remember", which can approve a client again without asking.
+            require_authorization_consent=True,
             jwt_signing_key=signing_key,
             extra_authorize_params=extra_authorize_params,
         )
