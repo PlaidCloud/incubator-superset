@@ -472,13 +472,18 @@ class ChartRenderer extends Component<ChartRendererProps, ChartRendererState> {
         : '';
 
     let noResultsComponent: ReactNode;
-    const noResultTitle = t('No results were returned for this query');
-    const noResultDescription =
-      this.props.source === ChartSource.Explore
-        ? t(
-            'Make sure that the controls are configured properly and the datasource contains data for the selected time range',
-          )
-        : undefined;
+    const isDashboard = this.props.source === ChartSource.Dashboard;
+    const noResultTitle = isDashboard
+      ? t('No data for the current filters.')
+      : t('No results were returned for this query');
+    let noResultDescription: string | undefined;
+    if (isDashboard) {
+      noResultDescription = t('Change the filters to see results.');
+    } else if (this.props.source === ChartSource.Explore) {
+      noResultDescription = t(
+        'Make sure that the controls are configured properly and the datasource contains data for the selected time range',
+      );
+    }
     const noResultImage = 'chart.svg';
     if (
       (width ?? 0) > BIG_NO_RESULT_MIN_WIDTH &&
@@ -494,7 +499,12 @@ class ChartRenderer extends Component<ChartRendererProps, ChartRendererState> {
       );
     } else {
       noResultsComponent = (
-        <EmptyState title={noResultTitle} image={noResultImage} size="small" />
+        <EmptyState
+          title={noResultTitle}
+          description={isDashboard ? '' : undefined}
+          image={isDashboard ? '' : noResultImage}
+          size="small"
+        />
       );
     }
 

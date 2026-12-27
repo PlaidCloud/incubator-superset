@@ -99,13 +99,14 @@ def _build_update_payload(
     """Build the update payload for a chart update.
 
     Returns a dict payload on success, or a GenerateChartResponse error
-    when neither config nor chart_name is provided.
+    when neither config nor chart_name is provided. A config update carries
+    its mapping warnings under ``_mcp_warnings``; the caller pops them.
     """
     if request.config is not None:
         config = parse_chart_config(request.config)
         dataset_id = chart.datasource_id if chart.datasource_id else None
         new_form_data = map_config_to_form_data(config, dataset_id=dataset_id)
-        new_form_data.pop("_mcp_warnings", None)
+        warnings = new_form_data.pop("_mcp_warnings", [])
 
         chart_name = (
             request.chart_name
@@ -117,6 +118,7 @@ def _build_update_payload(
             "slice_name": chart_name,
             "viz_type": new_form_data["viz_type"],
             "params": json.dumps(new_form_data),
+            "_mcp_warnings": warnings,
         }
 
     # Name-only update: keep existing visualization, just rename
@@ -134,6 +136,8 @@ def _build_preview_form_data(
     Used by the preview-first flow so the user can review edits in Explore
     before clicking Save. Returns the merged form_data dict on success, or a
     GenerateChartResponse error when neither config nor chart_name is given.
+    The merged dict may carry mapping warnings under ``_mcp_warnings``; the
+    caller pops them.
     """
     existing_form_data: dict[str, Any] = {}
     if getattr(chart, "params", None):
@@ -149,7 +153,6 @@ def _build_preview_form_data(
         config = parse_chart_config(request.config)
         dataset_id = chart.datasource_id if chart.datasource_id else None
         new_form_data = map_config_to_form_data(config, dataset_id=dataset_id)
-        new_form_data.pop("_mcp_warnings", None)
         merged = {**existing_form_data, **new_form_data}
     else:
         if not request.chart_name:
@@ -324,6 +327,7 @@ async def update_chart(  # noqa: C901
             if isinstance(payload_or_error, GenerateChartResponse):
                 return payload_or_error
 
+            warnings = payload_or_error.pop("_mcp_warnings", [])
             with event_logger.log_context(action="mcp.update_chart.db_write"):
                 command = UpdateChartCommand(chart.id, payload_or_error)
                 updated_chart = command.run()
@@ -336,10 +340,12 @@ async def update_chart(  # noqa: C901
             if isinstance(preview_or_error, GenerateChartResponse):
                 return preview_or_error
 
+            warnings = preview_or_error.pop("_mcp_warnings", [])
             with event_logger.log_context(action="mcp.update_chart.preview_link"):
-                explore_url, form_data_key, warnings = _create_preview_url(
+                explore_url, form_data_key, url_warnings = _create_preview_url(
                     chart, preview_or_error
                 )
+            warnings += url_warnings
 
         # Parse config for analysis (may be None for name-only updates)
         config = parse_chart_config(request.config) if request.config else None

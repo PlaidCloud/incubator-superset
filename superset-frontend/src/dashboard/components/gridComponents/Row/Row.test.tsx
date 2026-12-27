@@ -25,6 +25,7 @@ import {
 } from 'spec/helpers/testing-library';
 
 import { DASHBOARD_GRID_ID } from 'src/dashboard/util/constants';
+import { StackedGridContext } from 'src/dashboard/util/stackedGrid';
 import { getMockStore } from 'spec/fixtures/mockStore';
 import { dashboardLayout as mockLayout } from 'spec/fixtures/mockDashboardLayout';
 import { initialState } from 'src/SqlLab/fixtures';
@@ -328,4 +329,28 @@ describe('visibility handling for intersection observers', () => {
     expect(() => callback([nonIntersectingEntry])).not.toThrow();
     expect(callback([nonIntersectingEntry])).toBe(false);
   });
+});
+
+test('wraps its tiles below 600px grid width and keeps one line above', () => {
+  window.IntersectionObserver = jest.fn(() => ({
+    observe: jest.fn(),
+    unobserve: jest.fn(),
+    disconnect: jest.fn(),
+  })) as unknown as typeof IntersectionObserver;
+  const stacked = render(
+    <StackedGridContext.Provider value={390}>
+      <Row {...props} />
+    </StackedGridContext.Provider>,
+    { store: getMockStore({ ...initialState }), useDnd: true, useRouter: true },
+  );
+  expect(stacked.container.querySelector('.grid-row')).toHaveStyle(
+    'flex-wrap: wrap',
+  );
+  stacked.unmount();
+
+  const desktop = setup();
+  expect(desktop.container.querySelector('.grid-row')).toHaveStyle(
+    'flex-wrap: nowrap',
+  );
+  delete (window as any).IntersectionObserver;
 });

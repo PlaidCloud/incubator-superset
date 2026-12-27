@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { render, screen } from 'spec/helpers/testing-library';
+import { render, screen, userEvent } from 'spec/helpers/testing-library';
 import '@testing-library/jest-dom';
 import { PLACEHOLDER_DATASOURCE } from 'src/dashboard/constants';
 import { ResourceStatus } from 'src/hooks/apiResources/apiResources';
@@ -85,4 +85,55 @@ test('shows loading spinner for client-side errors without errors array when dat
 
   expect(screen.getByRole('status')).toBeInTheDocument();
   expect(screen.queryByText(/Some client-side error/)).not.toBeInTheDocument();
+});
+
+test('offers a retry when a dashboard chart fails to load', () => {
+  const postChartFormData = jest.fn();
+  render(
+    <Chart
+      {...baseProps}
+      dashboardId={7}
+      actions={{ ...mockActions, postChartFormData } as unknown as Actions}
+      chartStatus="failed"
+      chartAlert="boom"
+      queriesResponse={[{ message: 'boom' }]}
+    />,
+  );
+
+  expect(screen.getByText('Could not load this chart.')).toBeInTheDocument();
+  userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(postChartFormData).toHaveBeenCalledTimes(1);
+});
+
+test('does not show the retry tile outside dashboards', () => {
+  render(
+    <Chart
+      {...baseProps}
+      chartStatus="failed"
+      chartAlert="boom"
+      queriesResponse={[{ message: 'boom' }]}
+    />,
+  );
+
+  expect(
+    screen.queryByText('Could not load this chart.'),
+  ).not.toBeInTheDocument();
+});
+
+test('shows a skeleton while a dashboard chart loads', () => {
+  render(<Chart {...baseProps} dashboardId={7} chartStatus="loading" />);
+
+  const status = screen.getByRole('status');
+  expect(status.querySelector('.ant-skeleton')).toBeInTheDocument();
+  // The screenshot and report webdriver waits for `.loading` to detach.
+  expect(status).toHaveClass('loading');
+});
+
+test('the dashboard loading skeleton never exceeds the tile height', () => {
+  render(
+    <Chart {...baseProps} dashboardId={7} height={103} chartStatus="loading" />,
+  );
+
+  const skeleton = screen.getByRole('status');
+  expect(skeleton).toHaveStyle({ height: '103px', overflow: 'hidden' });
 });

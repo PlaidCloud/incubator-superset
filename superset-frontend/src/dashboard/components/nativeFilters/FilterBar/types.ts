@@ -57,6 +57,7 @@ interface VerticalBarConfig {
 
 export interface FiltersBarProps {
   hidden?: boolean;
+  compact?: boolean;
   orientation: FilterBarOrientation;
   verticalConfig?: VerticalBarConfig;
 }

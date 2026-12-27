@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { FC, PropsWithChildren, useEffect, useState } from 'react';
+import { FC, PropsWithChildren, Ref, useEffect, useState } from 'react';
 
 import { css, styled } from '@apache-superset/core/theme';
 import { Constants } from '@superset-ui/core/components';
@@ -113,7 +113,9 @@ const StyledDiv = styled.div`
   `}
 `;
 
-const DashboardWrapper: FC<PropsWithChildren<{}>> = ({ children }) => {
+const DashboardWrapper: FC<
+  PropsWithChildren<{ wrapperRef?: Ref<HTMLDivElement> }>
+> = ({ children, wrapperRef }) => {
   const editMode = useSelector<RootState, boolean>(
     state => state.dashboardState.editMode,
   );
@@ -148,6 +150,7 @@ const DashboardWrapper: FC<PropsWithChildren<{}>> = ({ children }) => {
 
   return (
     <StyledDiv
+      ref={wrapperRef}
       className={classNames({
         'dragdroppable--dragging': editMode && isDragged,
       })}

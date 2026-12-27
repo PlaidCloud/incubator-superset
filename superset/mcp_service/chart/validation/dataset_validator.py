@@ -357,6 +357,13 @@ class DatasetValidator:
         # Normalize filter columns (common to both config types)
         DatasetValidator._normalize_filters(config_dict, dataset_context)
 
+        if config_dict.get("order_by"):
+            config_dict["order_by"]["column"] = (
+                DatasetValidator._get_canonical_column_name(
+                    config_dict["order_by"]["column"], dataset_context
+                )
+            )
+
         # Reconstruct the config with normalized names
         if isinstance(config, XYChartConfig):
             return XYChartConfig.model_validate(config_dict)

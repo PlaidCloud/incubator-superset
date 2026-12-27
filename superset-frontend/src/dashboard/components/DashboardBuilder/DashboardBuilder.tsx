@@ -23,6 +23,7 @@ import { t } from '@apache-superset/core/translation';
 import { addAlpha, JsonObject, useElementOnScreen } from '@superset-ui/core';
 import { css, styled, useTheme } from '@apache-superset/core/theme';
 import { useDispatch, useSelector } from 'react-redux';
+import { useResizeDetector } from 'react-resize-detector';
 import { EmptyState, Loading } from '@superset-ui/core/components';
 import { ErrorBoundary, BasicErrorAlert } from 'src/components';
 import BuilderComponentPane from 'src/dashboard/components/BuilderComponentPane';
@@ -70,6 +71,7 @@ import {
 import { getRootLevelTabsComponent, shouldFocusTabs } from './utils';
 import DashboardContainer from './DashboardContainer';
 import { useNativeFilters } from './state';
+import { STACKED_GRID_MAX_WIDTH } from 'src/dashboard/util/stackedGrid';
 import DashboardWrapper from './DashboardWrapper';
 
 // @z-index-above-dashboard-charts + 1 = 11
@@ -456,6 +458,13 @@ const DashboardBuilder = () => {
   );
 
   const showFilterBar = !editMode && nativeFiltersEnabled;
+  const { ref: wrapperRef, width: wrapperWidth } =
+    useResizeDetector<HTMLDivElement>({ handleHeight: false });
+  // The filter bar renders only once the width is known, so the desktop
+  // sidebar never flashes before the phone layout is chosen.
+  const isMeasured = wrapperWidth !== undefined;
+  const isCompact =
+    !editMode && isMeasured && wrapperWidth < STACKED_GRID_MAX_WIDTH;
 
   const offset =
     FILTER_BAR_HEADER_HEIGHT +
@@ -470,6 +479,7 @@ const DashboardBuilder = () => {
         dashboardFiltersOpen ||
         editMode ||
         !nativeFiltersEnabled ||
+        isCompact ||
         filterBarOrientation === FilterBarOrientation.Horizontal
           ? 0
           : -32,
@@ -477,6 +487,7 @@ const DashboardBuilder = () => {
     [
       dashboardFiltersOpen,
       editMode,
+      isCompact,
       filterBarOrientation,
       nativeFiltersEnabled,
     ],
@@ -507,7 +518,16 @@ const DashboardBuilder = () => {
     () => (
       <>
         {!hideDashboardHeader && <DashboardHeader />}
+        {showFilterBar && isMeasured && isCompact && (
+          <FilterBar
+            orientation={FilterBarOrientation.Vertical}
+            compact
+            hidden={isReport}
+          />
+        )}
         {showFilterBar &&
+          isMeasured &&
+          !isCompact &&
           filterBarOrientation === FilterBarOrientation.Horizontal && (
             <FilterBar
               orientation={FilterBarOrientation.Horizontal}
@@ -516,7 +536,14 @@ const DashboardBuilder = () => {
           )}
       </>
     ),
-    [hideDashboardHeader, showFilterBar, filterBarOrientation, isReport],
+    [
+      hideDashboardHeader,
+      showFilterBar,
+      isMeasured,
+      isCompact,
+      filterBarOrientation,
+      isReport,
+    ],
   );
 
   const renderDraggableContent = useCallback(
@@ -604,13 +631,16 @@ const DashboardBuilder = () => {
   );
 
   const isVerticalFilterBarVisible =
-    showFilterBar && filterBarOrientation === FilterBarOrientation.Vertical;
+    showFilterBar &&
+    isMeasured &&
+    !isCompact &&
+    filterBarOrientation === FilterBarOrientation.Vertical;
   const headerFilterBarWidth = isVerticalFilterBarVisible
     ? currentFilterBarWidth
     : 0;
 
   return (
-    <DashboardWrapper>
+    <DashboardWrapper wrapperRef={wrapperRef}>
       {isVerticalFilterBarVisible && (
         <ResizableSidebar
           id={`dashboard:${dashboardId}`}

@@ -113,8 +113,9 @@ describe('ChartHolder', () => {
   test('should render empty state', async () => {
     renderWrapper();
 
+    expect(screen.getByText('No data for the current filters.')).toBeVisible();
     expect(
-      screen.getByText('No results were returned for this query'),
+      screen.getByText('Change the filters to see results.'),
     ).toBeVisible();
     expect(
       screen.queryByText(

@@ -31,6 +31,10 @@ import DashboardComponent from '../containers/DashboardComponent';
 import { Droppable } from './dnd/DragDroppable';
 import { GRID_GUTTER_SIZE, GRID_COLUMN_COUNT } from '../util/constants';
 import { TAB_TYPE } from '../util/componentTypes';
+import {
+  STACKED_GRID_MAX_WIDTH,
+  StackedGridContext,
+} from '../util/stackedGrid';
 
 interface DashboardGridProps {
   depth: number;
@@ -301,8 +305,11 @@ class DashboardGrid extends PureComponent<
       />
     );
 
+    const stackedWidth =
+      !editMode && width < STACKED_GRID_MAX_WIDTH ? width : null;
+
     return width < 100 ? null : (
-      <>
+      <StackedGridContext.Provider value={stackedWidth}>
         {shouldDisplayEmptyState && (
           <DashboardEmptyStateContainer>
             {shouldDisplayTopLevelTabEmptyState
@@ -383,7 +390,7 @@ class DashboardGrid extends PureComponent<
                 ))}
           </GridContent>
         </div>
-      </>
+      </StackedGridContext.Provider>
     );
   }
 }

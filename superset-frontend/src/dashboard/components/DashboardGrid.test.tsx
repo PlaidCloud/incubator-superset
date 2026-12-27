@@ -25,6 +25,10 @@ import { DASHBOARD_GRID_TYPE } from 'src/dashboard/util/componentTypes';
 import { GRID_COLUMN_COUNT } from 'src/dashboard/util/constants';
 
 jest.mock('src/dashboard/containers/DashboardComponent', () => {
+  const { useContext } = jest.requireActual('react');
+  const { StackedGridContext } = jest.requireActual(
+    'src/dashboard/util/stackedGrid',
+  );
   const MockDashboardComponent = ({
     onResizeStart,
     onResizeStop,
@@ -35,6 +39,7 @@ jest.mock('src/dashboard/containers/DashboardComponent', () => {
     <button
       type="button"
       data-test="mock-dashboard-component"
+      data-stacked-width={String(useContext(StackedGridContext))}
       onClick={() => onResizeStart()}
       onBlur={() =>
         onResizeStop(null, null, null, { width: 1, height: 3 }, 'id')
@@ -159,4 +164,28 @@ test('should render empty state in both edit and view modes', () => {
 
   expect(editEmptyState).toBeInTheDocument();
   expect(viewEmptyState).toBeInTheDocument();
+});
+
+test('lays out as a single column at 390px', () => {
+  const { getByTestId } = setup({ width: 390 });
+  expect(getByTestId('mock-dashboard-component')).toHaveAttribute(
+    'data-stacked-width',
+    '390',
+  );
+});
+
+test('keeps the 24-column grid at 600px and wider', () => {
+  const { getByTestId } = setup({ width: 600 });
+  expect(getByTestId('mock-dashboard-component')).toHaveAttribute(
+    'data-stacked-width',
+    'null',
+  );
+});
+
+test('keeps the 24-column grid while editing a narrow dashboard', () => {
+  const { getByTestId } = setup({ width: 390, editMode: true });
+  expect(getByTestId('mock-dashboard-component')).toHaveAttribute(
+    'data-stacked-width',
+    'null',
+  );
 });
