@@ -18,8 +18,8 @@
 
 import os
 import time
-from datetime import datetime, timedelta, timezone
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -634,3 +634,11 @@ def test_row_changed_on_is_utc_when_the_pod_clock_is_not(
     (row,) = rows(db.session)
     utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
     assert abs(row["changed_on"] - utc_now) < timedelta(minutes=5)
+
+
+def test_row_of_an_object_without_changed_on_keeps_it_null(db: Any) -> None:
+    db.dashboard.changed_on = None
+
+    row = change_outbox._outbox_row(db.dashboard, "dashboard", "upsert")
+
+    assert row["changed_on"] is None

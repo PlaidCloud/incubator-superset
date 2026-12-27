@@ -144,9 +144,15 @@ def _state_snapshot(obj: Any, kind: str) -> dict[str, Any]:
     def field_values(item: Any, fields: list[str]) -> dict[str, Any]:
         return {field: getattr(item, field) for field in fields}
 
-    state = {"id": obj.id, "uuid": str(obj.uuid), **field_values(obj, obj.export_fields)}
+    state = {
+        "id": obj.id,
+        "uuid": str(obj.uuid),
+        **field_values(obj, obj.export_fields),
+    }
     if kind == "dashboard":
-        state.update(field_values(obj, ["theme_id", "external_url", "is_managed_externally"]))
+        state.update(
+            field_values(obj, ["theme_id", "external_url", "is_managed_externally"])
+        )
     state["owners"] = sorted((u.email or "").lower() for u in obj.owners)
     if kind == "dashboard":
         state["roles"] = sorted(
@@ -182,7 +188,8 @@ def _outbox_row(obj: Any, kind: str, op: str) -> dict[str, Any]:
         "object_uuid": str(obj.uuid),
         "op": op,
         "state": json.dumps(_state_snapshot(obj, kind), default=str),
-        "changed_on": obj.changed_on.astimezone(timezone.utc).replace(tzinfo=None),
+        "changed_on": obj.changed_on
+        and obj.changed_on.astimezone(timezone.utc).replace(tzinfo=None),
         "project_ids": json.dumps(sorted({str(d.database.uuid) for d in datasets})),
     }
 
