@@ -387,6 +387,34 @@ def test_failing_outbox_insert_does_not_fail_the_save(db: Any) -> None:
     assert db.dashboard.dashboard_title == "Still saved"
 
 
+def test_failed_rows_in_one_commit_log_one_warning(db: Any, caplog: Any) -> None:
+    change_outbox.OUTBOX.drop(db.session.get_bind())
+
+    db.dashboard.dashboard_title = "One"
+    db.chart.slice_name = "Two"
+    with caplog.at_level("WARNING"):
+        db.session.commit()
+
+    (record,) = [r for r in caplog.records if "plaid change outbox" in r.getMessage()]
+    assert "2 row(s)" in record.getMessage()
+
+
+def test_failed_row_warning_names_the_postgres_error_code(
+    db: Any, mocker: Any, caplog: Any
+) -> None:
+    orig = SimpleNamespace(pgcode="42P01")
+    mocker.patch.object(
+        change_outbox, "_row", side_effect=sa.exc.DBAPIError("stmt", {}, orig)
+    )
+
+    db.dashboard.dashboard_title = "One"
+    with caplog.at_level("WARNING"):
+        db.session.commit()
+
+    (record,) = [r for r in caplog.records if "plaid change outbox" in r.getMessage()]
+    assert "42P01" in record.getMessage()
+
+
 def test_rolled_back_save_writes_nothing(db: Any) -> None:
     db.dashboard.dashboard_title = "Never"
     db.session.flush()
