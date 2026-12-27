@@ -140,13 +140,13 @@ def _really_changed(obj: Any, kind: str | None) -> bool:
     return False
 
 
-def _state(obj: Any, kind: str) -> dict[str, Any]:
-    def values(item: Any, fields: list[str]) -> dict[str, Any]:
+def _state_snapshot(obj: Any, kind: str) -> dict[str, Any]:
+    def field_values(item: Any, fields: list[str]) -> dict[str, Any]:
         return {field: getattr(item, field) for field in fields}
 
-    state = {"id": obj.id, "uuid": str(obj.uuid), **values(obj, obj.export_fields)}
+    state = {"id": obj.id, "uuid": str(obj.uuid), **field_values(obj, obj.export_fields)}
     if kind == "dashboard":
-        state.update(values(obj, ["theme_id", "external_url", "is_managed_externally"]))
+        state.update(field_values(obj, ["theme_id", "external_url", "is_managed_externally"]))
     state["owners"] = sorted((u.email or "").lower() for u in obj.owners)
     if kind == "dashboard":
         state["roles"] = sorted(
@@ -159,36 +159,39 @@ def _state(obj: Any, kind: str) -> dict[str, Any]:
         state["cache_timeout"] = obj._cache_timeout  # raw column, not the fallback
         state["database_uuid"] = str(obj.database.uuid)
         state["columns"] = sorted(
-            (values(c, c.update_from_object_fields) for c in obj.columns),
+            (field_values(c, c.update_from_object_fields) for c in obj.columns),
             key=lambda c: c["column_name"],
         )
         state["metrics"] = sorted(
-            (values(m, m.update_from_object_fields) for m in obj.metrics),
+            (field_values(m, m.update_from_object_fields) for m in obj.metrics),
             key=lambda m: m["metric_name"],
         )
     return state
 
 
-def _project_ids(obj: Any, kind: str) -> list[str]:
+def _outbox_row(obj: Any, kind: str, op: str) -> dict[str, Any]:
     if kind == "dashboard":
         datasets = {s.table for s in obj.slices if s.table}
     elif kind == "chart":
         datasets = {obj.table} if obj.table else set()
     else:
         datasets = {obj}
-    return sorted({str(d.database.uuid) for d in datasets})
-
-
-def _row(obj: Any, kind: str, op: str) -> dict[str, Any]:
     return {
         "kind": kind,
         "object_id": obj.id,
         "object_uuid": str(obj.uuid),
         "op": op,
-        "state": json.dumps(_state(obj, kind), default=str),
-        "changed_on": obj.changed_on,
-        "project_ids": json.dumps(_project_ids(obj, kind)),
+        "state": json.dumps(_state_snapshot(obj, kind), default=str),
+        "changed_on": obj.changed_on.astimezone(timezone.utc).replace(tzinfo=None),
+        "project_ids": json.dumps(sorted({str(d.database.uuid) for d in datasets})),
     }
+
+
+def _pending_row(session: Session, item: Any, kind: str) -> dict[str, Any]:
+    if isinstance(item, dict):  # a delete's row, read before the flush
+        return item
+    _refresh_relationships(session, item, kind)
+    return _outbox_row(item, kind, "upsert")
 
 
 def _attribution_columns(connection: sa.engine.Connection) -> dict[str, Any]:
@@ -245,7 +248,7 @@ def _before_flush(session: Session, *_: Any) -> None:
         kind = kinds[type(obj)]
         try:
             with session.connection().begin_nested():
-                pending[(kind, obj.id)] = _row(obj, kind, "delete")
+                pending[(kind, obj.id)] = _outbox_row(obj, kind, "delete")
                 if kind == "chart":
                     for dashboard in obj.dashboards:
                         pending.setdefault(("dashboard", dashboard.id), dashboard)
@@ -333,11 +336,7 @@ def _before_commit(session: Session) -> None:
         # poison the transaction of, the user's save.
         try:
             with connection.begin_nested():
-                if isinstance(item, dict):  # a delete's row, read before the flush
-                    row = item
-                else:
-                    _refresh_relationships(session, item, kind)
-                    row = _row(item, kind, "upsert")
+                row = _pending_row(session, item, kind)
                 connection.execute(
                     OUTBOX.insert().values(**row, **who, created_at=created_at)
                 )
