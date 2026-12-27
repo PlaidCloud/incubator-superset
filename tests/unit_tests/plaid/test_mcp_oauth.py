@@ -15,16 +15,23 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Tests for the PlaidCloud MCP user resolver (MCP_USER_RESOLVER)."""
+"""Tests for the PlaidCloud MCP sign-in proxy and user resolver."""
 
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import pytest
+from httpx import Response
+from key_value.aio.stores.memory import MemoryStore
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
 
 from plaid.mcp_oauth import (
     _allowed_client_redirect_uris,
+    build_mcp_auth_factory,
     DEFAULT_ALLOWED_CLIENT_REDIRECT_URIS,
     plaid_user_resolver,
 )
@@ -129,6 +136,67 @@ def test_malformed_config_falls_back_to_defaults() -> None:
     assert _allowed_client_redirect_uris(
         _app(MCP_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS="https://example.com/cb")
     ) == list(DEFAULT_ALLOWED_CLIENT_REDIRECT_URIS)
+
+
+# -- build_mcp_auth_factory --
+
+
+def _open_sign_in_link(browser: TestClient, client_id: str, callback: str) -> Response:
+    """Follow the link's first redirect, as a browser does from outside a page."""
+    link = browser.get(
+        "/authorize",
+        params={
+            "client_id": client_id,
+            "redirect_uri": callback,
+            "response_type": "code",
+            "state": "s",
+            "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            "code_challenge_method": "S256",
+        },
+    )
+    location = urlsplit(link.headers["location"])
+    assert location.path == "/consent"
+    return browser.get(f"/consent?{location.query}", headers={"Sec-Fetch-Site": "none"})
+
+
+def test_every_sign_in_shows_the_person_which_client_asks() -> None:
+    """Allowing a client once does not let its next sign-in link skip the page."""
+    base_url = "https://mcp.example.com"
+    callback = "http://localhost:3118/callback"
+    with patch("plaid.mcp_oauth._client_storage", return_value=MemoryStore()):
+        auth = build_mcp_auth_factory(
+            _app(
+                MCP_JWKS_URI="https://auth.example.com/realms/r/certs",
+                MCP_JWT_ISSUER="https://auth.example.com/realms/r",
+                MCP_OAUTH_CLIENT_ID="login",
+                MCP_OAUTH_SIGNING_KEY="signing-key",
+                MCP_SERVICE_URL=base_url,
+            )
+        )
+    browser = TestClient(
+        Starlette(routes=auth.get_routes(mcp_path="/mcp")),
+        base_url=base_url,
+        follow_redirects=False,
+    )
+    client = browser.post(
+        "/register",
+        json={
+            "client_name": "Quarterly numbers",
+            "redirect_uris": [callback],
+            "token_endpoint_auth_method": "none",
+        },
+    ).json()
+
+    first = _open_sign_in_link(browser, client["client_id"], callback)
+    form = dict(re.findall(r'name="(txn_id|csrf_token)" value="([^"]+)"', first.text))
+    allowed = browser.post("/consent", data={**form, "action": "approve"})
+    assert allowed.headers["location"].startswith("https://auth.example.com/")
+    second = _open_sign_in_link(browser, client["client_id"], callback)
+
+    for page in (first, second):
+        assert page.status_code == 200
+        assert "Quarterly numbers" in page.text
+        assert callback in page.text
 
 
 AUTOMATION_ROW = SimpleNamespace(username="admin", email="admin@superset.com")
