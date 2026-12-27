@@ -17,7 +17,9 @@
 
 
 import os
+import time
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -404,7 +406,7 @@ def test_failed_row_warning_names_the_postgres_error_code(
 ) -> None:
     orig = SimpleNamespace(pgcode="42P01")
     mocker.patch.object(
-        change_outbox, "_row", side_effect=sa.exc.DBAPIError("stmt", {}, orig)
+        change_outbox, "_outbox_row", side_effect=sa.exc.DBAPIError("stmt", {}, orig)
     )
 
     db.dashboard.dashboard_title = "One"
@@ -589,7 +591,7 @@ def test_failing_read_of_a_deleted_object_does_not_lose_the_delete_on_postgres(
     pg_db: Any, mocker: Any
 ) -> None:
     mocker.patch.object(
-        change_outbox, "_row", side_effect=fail_with_a_database_error(pg_db)
+        change_outbox, "_outbox_row", side_effect=fail_with_a_database_error(pg_db)
     )
     pg_db.session.delete(pg_db.dashboard)
     pg_db.session.commit()
@@ -615,3 +617,28 @@ def test_failing_editor_lookup_does_not_lose_the_save_on_postgres(
     assert saved_dashboard_titles(pg_db) == ["Still saved"]
     (row,) = rows(pg_db.session)
     assert (row["user_id"], row["actor"]) == (7, None)
+
+
+def test_row_changed_on_is_utc_when_the_pod_clock_is_not(
+    db: Any, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        db.dashboard.dashboard_title = "Renamed"
+        db.session.commit()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+    (row,) = rows(db.session)
+    utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert abs(row["changed_on"] - utc_now) < timedelta(minutes=5)
+
+
+def test_row_of_an_object_without_changed_on_keeps_it_null(db: Any) -> None:
+    db.dashboard.changed_on = None
+
+    row = change_outbox._outbox_row(db.dashboard, "dashboard", "upsert")
+
+    assert row["changed_on"] is None
