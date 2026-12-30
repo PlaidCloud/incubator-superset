@@ -112,10 +112,11 @@ class VisibleMetadata:
 
     @property
     def json_metadata(self) -> str | None:
-        """The metadata, without the controls and settings withheld from the viewer."""
+        """The metadata, without the controls and settings withheld from the viewer, or
+        an old copy of the layout: ``position_json`` answers with that."""
         if security_manager.is_admin() or not self._stored:
             return self._json_metadata
-        shown = dict(self._stored)
+        shown = {k: value for k, value in self._stored.items() if k != "positions"}
         for key in CONTROL_LISTS:
             if key in shown:
                 shown[key] = [
@@ -380,7 +381,8 @@ class VisibleMetadata:
         }
         ancestors: dict[int, set[str]] = {}
         for node_id, node in nodes.items():
-            if chart_id := (node.get("meta") or {}).get("chartId"):
+            chart_id = (node.get("meta") or {}).get("chartId")
+            if chart_id and node.get("type") == "CHART":
                 found = ancestors.setdefault(chart_id, {ROOT})
                 while node_id in parent and parent[node_id] not in found:
                     node_id = parent[node_id]

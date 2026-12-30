@@ -106,7 +106,7 @@ def chart_node(chart_id: int, **names: str) -> dict[str, Any]:
     }
 
 
-LAYOUT = {
+LAYOUT: dict[str, Any] = {
     "DASHBOARD_VERSION_KEY": "v2",
     "ROOT_ID": {"id": "ROOT_ID", "type": "ROOT", "children": ["TABS-1"]},
     "TABS-1": {
@@ -302,6 +302,41 @@ def test_an_admin_gets_and_saves_everything(
     assert "no-default" not in ids(stored(dashboard)["native_filter_configuration"])
 
 
+def test_an_admin_can_take_the_names_out_of_the_layout(
+    api: Any, dashboard: Any, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(security_manager, "is_admin", return_value=True)
+    deleted = chart_node(30, sliceName="Deleted since")
+    dashboard.position_json = json.dumps({**LAYOUT, "CHART-30": deleted})
+
+    layout = {**SEEN_LAYOUT, "CHART-30": chart_node(30)}
+    api("put", f"dashboard/{SHARED}", json={"position_json": json.dumps(layout)})
+
+    assert json.loads(dashboard.position_json) == layout
+
+
+def test_only_a_chart_in_the_layout_places_a_chart(api: Any, dashboard: Any) -> None:
+    text = {"id": "MARKDOWN-1", "type": "MARKDOWN", "meta": {"chartId": SALES_CHART}}
+    credit = {**LAYOUT["TAB-credit"], "children": ["CHART-20", "MARKDOWN-1"]}
+    layout = {**LAYOUT, "TAB-credit": credit, "MARKDOWN-1": text}
+    dashboard.position_json = json.dumps(layout)
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+
+    metadata = json.loads(result["json_metadata"])
+    assert ids(metadata["native_filter_configuration"]) == SEEN
+
+
+def test_an_old_copy_of_the_layout_in_the_metadata_is_left_out(
+    api: Any, dashboard: Any
+) -> None:
+    dashboard.json_metadata = json.dumps({**METADATA, "positions": LAYOUT})
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+
+    assert json.loads(result["json_metadata"]).keys() == METADATA.keys()
+
+
 @pytest.mark.parametrize("flag", ["DASHBOARD_RBAC", "EMBEDDED_SUPERSET"])
 def test_a_filter_on_a_dataset_without_a_chart_is_shown_to_whom_it_answers(
     api: Any, dashboard: Any, mocker: MockerFixture, flag: str
@@ -419,7 +454,7 @@ def test_a_layout_saved_within_the_metadata_keeps_the_names_too(
 
     meta = json.loads(dashboard.position_json)["CHART-20"]["meta"]
     assert meta.pop("uuid")
-    assert meta == {**LAYOUT["CHART-20"]["meta"], "width": 12}  # type: ignore[index]
+    assert meta == {**LAYOUT["CHART-20"]["meta"], "width": 12}
 
 
 def test_what_an_editor_takes_out_of_what_they_got_is_gone(
