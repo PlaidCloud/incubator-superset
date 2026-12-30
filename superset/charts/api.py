@@ -80,6 +80,7 @@ from superset.commands.importers.exceptions import (
 from superset.commands.importers.v1.utils import get_contents_from_bundle
 from superset.constants import MODEL_API_RW_METHOD_PERMISSION_MAP, RouteMethod
 from superset.daos.chart import ChartDAO
+from superset.daos.dashboard import DashboardDAO
 from superset.exceptions import ScreenshotImageNotAvailableException
 from superset.extensions import event_logger
 from superset.models.dashboard import Dashboard
@@ -310,10 +311,45 @@ class ChartRestApi(BaseSupersetModelRestApi):
         try:
             dash = ChartDAO.get_by_id_or_uuid(id_or_uuid)
             result = self.chart_get_response_schema.dump(dash)
+            visible_ids = DashboardDAO.ids_visible_to_user(
+                [dashboard.id for dashboard in dash.dashboards]
+            )
+            # Every id stays: a save sends them back, and takes the chart off a
+            # dashboard whose id is missing
+            result["dashboards"] = [
+                {
+                    "id": dashboard.id,
+                    "dashboard_title": dashboard.dashboard_title,
+                    "json_metadata": DashboardDAO.visible_metadata(
+                        dashboard
+                    ).json_metadata,
+                }
+                if dashboard.id in visible_ids
+                else {"id": dashboard.id}
+                for dashboard in dash.dashboards
+            ]
             return self.response(200, result=result)
         except ChartNotFoundError:
             return self.response_404()
 
+
+    def pre_get_list(self, data: dict[str, Any]) -> None:
+        super().pre_get_list(data)
+        charts = [chart for chart in data["result"] if "dashboards" in chart]
+        visible_ids = DashboardDAO.ids_visible_to_user(
+            {
+                dashboard["id"]
+                for chart in charts
+                for dashboard in chart["dashboards"]
+                if "id" in dashboard
+            }
+        )
+        for chart in charts:
+            chart["dashboards"] = [
+                dashboard
+                for dashboard in chart["dashboards"]
+                if dashboard.get("id") in visible_ids
+            ]
 
     def pre_get(self, data: dict[str, Any]) -> None:
         # Mutate response before it's sent,

@@ -257,6 +257,7 @@ async def test_chart_already_in_dashboard(
     assert "already" in (content["error"] or "").lower()
 
 
+@patch("superset.daos.dashboard.DashboardDAO.charts_visible_to_user")
 @patch("superset.commands.dashboard.update.UpdateDashboardCommand")
 @patch("superset.db.session.get")
 @patch("superset.security_manager.raise_for_ownership")
@@ -267,12 +268,14 @@ async def test_successful_add(
     mock_raise_for_ownership: Mock,
     mock_session_get: Mock,
     mock_update_cmd_cls: Mock,
+    mock_charts_visible_to_user: Mock,
     mcp_server: object,
 ) -> None:
     """Happy path: chart added, permission_denied=False, URL and position returned."""
     chart = _mock_chart(id=10)
     dashboard = _mock_dashboard(id=1)
-    updated_dashboard = _mock_dashboard(id=1, slices=[chart])
+    updated_dashboard = _mock_dashboard(id=1, slices=[chart, _mock_chart(id=11)])
+    mock_charts_visible_to_user.return_value = [chart]
 
     mock_find_by_id.side_effect = [dashboard, updated_dashboard]
     mock_raise_for_ownership.return_value = None
@@ -295,3 +298,5 @@ async def test_successful_add(
     assert "/superset/dashboard/1/" in content["dashboard_url"]
     assert content["position"] is not None
     assert "chart_key" in content["position"]
+    assert [item["id"] for item in content["dashboard"]["charts"]] == [10]
+    assert content["dashboard"]["chart_count"] == 1

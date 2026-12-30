@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -35,6 +36,7 @@ from superset.commands.dashboard.exceptions import (
 )
 from superset.daos.base import BaseDAO, ColumnOperator, ColumnOperatorEnum
 from superset.dashboards.filters import DashboardAccessFilter, is_uuid
+from superset.dashboards.visible_metadata import VisibleMetadata
 from superset.exceptions import SupersetSecurityException
 from superset.extensions import db
 from superset.models.core import FavStar, FavStarClassName
@@ -175,6 +177,17 @@ class DashboardDAO(BaseDAO[Dashboard]):
                 )
             )
         ]
+
+    @staticmethod
+    def visible_metadata(dashboard: Dashboard) -> VisibleMetadata:
+        return VisibleMetadata(
+            dashboard, DashboardDAO.charts_visible_to_user(dashboard)
+        )
+
+    @classmethod
+    def ids_visible_to_user(cls, dashboard_ids: Iterable[int]) -> set[int]:
+        query = db.session.query(Dashboard.id).filter(Dashboard.id.in_(dashboard_ids))
+        return {row.id for row in cls._apply_base_filter(query)}
 
     @staticmethod
     def get_dashboard_changed_on(id_or_slug_or_dashboard: str | Dashboard) -> datetime:
@@ -414,7 +427,7 @@ class DashboardDAO(BaseDAO[Dashboard]):
         cls, id: str
     ) -> dict[str, list[dict[str, Any]]]:
         dashboard = cls.get_by_id_or_slug(id)
-        metadata = json.loads(dashboard.json_metadata or "{}")
+        metadata = json.loads(cls.visible_metadata(dashboard).json_metadata or "{}")
         native_filter_configuration = metadata.get("native_filter_configuration", [])
 
         tab_filters = defaultdict(list)

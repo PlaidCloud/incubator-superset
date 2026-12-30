@@ -16,6 +16,7 @@
 # under the License.
 import logging
 import textwrap
+from collections.abc import Callable
 from functools import partial
 from typing import Any, Optional
 
@@ -61,6 +62,7 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
     def run(self) -> Model:
         self.validate()
         assert self._model is not None
+        self._restore_what_the_editor_did_not_get(self._model)
         self.process_tab_diff()
         self.process_native_filter_diff()
 
@@ -134,6 +136,27 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
             raise DashboardInvalidError(exceptions=exceptions)
 
         self._apply_default_audience(self._model)
+
+    def _restore_what_the_editor_did_not_get(self, model: Dashboard) -> None:
+        visible = DashboardDAO.visible_metadata(model)
+        if json_metadata := self._properties.get("json_metadata"):
+            self._properties["json_metadata"] = visible.restore(json_metadata)
+        if position_json := self._properties.get("position_json"):
+            self._properties["position_json"] = visible.restore_layout(position_json)
+
+    def _save_controls(
+        self,
+        key: str,
+        save: Callable[[Dashboard, dict[str, Any]], list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """Save changes to the controls under ``key``; return those the editor gets."""
+        self.validate()
+        assert self._model is not None
+        visible = DashboardDAO.visible_metadata(self._model)
+        save(self._model, self._properties)
+        self._model.json_metadata = visible.restore(self._model.json_metadata)
+        saved = DashboardDAO.visible_metadata(self._model).json_metadata
+        return json.loads(saved or "{}").get(key, [])
 
     def _apply_default_audience(self, model: Dashboard) -> None:
         if self._properties.get("published") and not model.published:
@@ -264,14 +287,9 @@ class UpdateDashboardNativeFiltersCommand(UpdateDashboardCommand):
         on_error=partial(on_error, reraise=DashboardNativeFiltersUpdateFailedError)
     )
     def run(self) -> Model:
-        super().validate()
-        assert self._model
-
-        configuration = DashboardDAO.update_native_filters_config(
-            self._model, self._properties
+        return self._save_controls(
+            "native_filter_configuration", DashboardDAO.update_native_filters_config
         )
-
-        return configuration
 
 
 class UpdateDashboardChartCustomizationsCommand(UpdateDashboardCommand):
@@ -281,14 +299,10 @@ class UpdateDashboardChartCustomizationsCommand(UpdateDashboardCommand):
         )
     )
     def run(self) -> Model:
-        super().validate()
-        assert self._model
-
-        configuration = DashboardDAO.update_chart_customizations_config(
-            self._model, self._properties
+        return self._save_controls(
+            "chart_customization_config",
+            DashboardDAO.update_chart_customizations_config,
         )
-
-        return configuration
 
 
 class UpdateDashboardColorsConfigCommand(UpdateDashboardCommand):

@@ -545,6 +545,9 @@ class DashboardRestApi(CustomTagsOptimizationMixin, BaseSupersetModelRestApi):
             schema = self.dashboard_get_response_schema
 
         result = schema.dump(dash)
+        if fields := {"charts", "json_metadata", "position_json"} & result.keys():
+            visible = DashboardDAO.visible_metadata(dash)
+            result.update({field: getattr(visible, field) for field in fields})
         add_extra_log_payload(
             dashboard_id=dash.id, action=f"{self.__class__.__name__}.get"
         )

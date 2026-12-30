@@ -534,6 +534,7 @@ def add_chart_to_existing_dashboard(
             serialize_user_object,
         )
 
+        visible_charts = DashboardDAO.charts_visible_to_user(updated_dashboard)
         dashboard_info = DashboardInfo(
             id=updated_dashboard.id,
             dashboard_title=updated_dashboard.dashboard_title,
@@ -546,7 +547,7 @@ def add_chart_to_existing_dashboard(
             changed_by=updated_dashboard.changed_by_name or None,
             uuid=str(updated_dashboard.uuid) if updated_dashboard.uuid else None,
             url=f"{get_superset_base_url()}/superset/dashboard/{updated_dashboard.id}/",
-            chart_count=len(updated_dashboard.slices),
+            chart_count=len(visible_charts),
             owners=[
                 serialize_user_object(owner)
                 for owner in getattr(updated_dashboard, "owners", [])
@@ -560,7 +561,7 @@ def add_chart_to_existing_dashboard(
             roles=[],
             charts=[
                 obj
-                for chart in getattr(updated_dashboard, "slices", [])
+                for chart in visible_charts
                 if (obj := serialize_chart_summary(chart)) is not None
             ],
         )

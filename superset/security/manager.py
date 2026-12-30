@@ -731,9 +731,20 @@ class SupersetSecurityManager(  # pylint: disable=too-many-public-methods
         """
         Return True if an embedded user or DASHBOARD_RBAC user can drill a dataset.
         """
+        return self.can_filter_by_dataset_via_dashboard_access(
+            dataset, dashboard
+        ) and dataset.id in {dataset.id for dataset in dashboard.datasources}
+
+    def can_filter_by_dataset_via_dashboard_access(  # pylint: disable=invalid-name
+        self, dataset: "BaseDatasource", dashboard: "Dashboard"
+    ) -> bool:
+        """
+        Return True if an embedded user or DASHBOARD_RBAC user can use the
+        dashboard's filters on a dataset, whether or not a chart is on it too.
+        """
         from superset import is_feature_enabled
 
-        if (
+        return bool(
             (
                 is_feature_enabled("EMBEDDED_SUPERSET")
                 and self.is_guest_user()
@@ -747,10 +758,7 @@ class SupersetSecurityManager(  # pylint: disable=too-many-public-methods
                 & {role.id for role in self.get_user_roles()}
                 and self.can_access_datasource_via_dashboard(dataset)
             )
-        ) and dataset.id in {dataset.id for dataset in dashboard.datasources}:
-            return True
-
-        return False
+        )
 
     def apply_default_dashboard_audience(
         self, properties: dict[str, Any], dashboard: "Dashboard"
