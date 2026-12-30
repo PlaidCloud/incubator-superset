@@ -553,6 +553,52 @@ def test_a_changed_filter_keeps_how_its_values_are_listed(
     ]
 
 
+def test_a_filter_whose_dataset_the_window_cannot_load_keeps_it(
+    api: Any, dashboard: Any
+) -> None:
+    """The window has no dataset field then, and sends the form as it is."""
+    dashboard.json_metadata = json.dumps(
+        {
+            "native_filter_configuration": [
+                *FILTERS,
+                {**BY_CREDIT_REGION, "id": "child", "cascadeParentIds": ["by-limit"]},
+            ]
+        }
+    )
+    form = {
+        "id": "child",
+        "type": "NATIVE_FILTER",
+        "name": "Region",
+        "filterType": "filter_select",
+        "description": "",
+        "column": "region",
+        "controlValues": {"enableEmptyFilter": False},
+        "defaultDataMask": BY_CREDIT_REGION["defaultDataMask"],
+        "scope": EVERYWHERE,
+        "dependencies": ["by-region"],
+    }
+
+    api("put", f"dashboard/{SHARED}/filters", json={"modified": [form]})
+
+    saved = stored(dashboard)["native_filter_configuration"][-1]
+    assert saved == {
+        **BY_CREDIT_REGION,
+        **{key: value for key, value in form.items() if key != "dependencies"},
+        "controlValues": {"enableEmptyFilter": False, "sortMetric": "exposure"},
+        "cascadeParentIds": ["by-limit", "by-region"],
+    }
+
+
+def test_the_form_of_a_filter_without_a_dataset_is_saved_as_it_is(
+    api: Any, dashboard: Any
+) -> None:
+    form = {"id": "time", "type": "NATIVE_FILTER", "name": "Year", "scope": EVERYWHERE}
+
+    api("put", f"dashboard/{SHARED}/filters", json={"modified": [form]})
+
+    assert form in stored(dashboard)["native_filter_configuration"]
+
+
 def test_an_editor_can_change_how_values_are_listed(api: Any, dashboard: Any) -> None:
     """All of it on a dataset they read, and what they send on another."""
     no_choices: dict[str, Any] = {"adhoc_filters": [], "sortMetric": None}
@@ -583,7 +629,9 @@ def test_a_filter_moved_to_another_dataset_starts_without_choices(
     assert moved in stored(dashboard)["native_filter_configuration"]
 
 
-@pytest.mark.parametrize("dataset", [CREDIT, str(CREDIT), {"value": CREDIT}])
+@pytest.mark.parametrize(
+    "dataset", [CREDIT, f"{CREDIT}__table", {"value": str(CREDIT)}]
+)
 @pytest.mark.parametrize(
     "column, chart_id, is_shown",
     [

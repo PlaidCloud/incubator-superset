@@ -44,7 +44,8 @@ def _dataset_ids(control: dict[str, Any]) -> set[int]:
         earlier.get("value") if isinstance(earlier, dict) else earlier,
         *(target.get("datasetId") for target in control.get("targets") or []),
     ]
-    return {int(dataset_id) for dataset_id in ids if dataset_id}
+    # An older customization has it as "3__table"
+    return {int(str(dataset_id).split("__")[0]) for dataset_id in ids if dataset_id}
 
 
 def _columns(control: dict[str, Any]) -> set[str]:
@@ -87,6 +88,15 @@ def _in_current_format(choices: dict[str, Any]) -> dict[str, Any]:
     earlier = dict(choices.get("customization") or {})
     control_values = earlier.pop("controlValues", {})
     return {"controlValues": {**earlier, **control_values}}
+
+
+def _complete_form(form: dict[str, Any], stored: dict[str, Any]) -> None:
+    """The filter window can't load a closed dataset, and then saves its bare form: no
+    target or anything else that hangs on it, and the parents under the field's name."""
+    if "dependencies" in form:
+        form["cascadeParentIds"] = form.pop("dependencies") or []
+    for key, value in stored.items():
+        form.setdefault(key, value)
 
 
 def _put_choices_back(control: dict[str, Any], choices: dict[str, Any]) -> None:
@@ -203,6 +213,8 @@ class VisibleMetadata:
         return json.dumps(layout)
 
     def _restore_control(self, saved: dict[str, Any], stored: dict[str, Any]) -> None:
+        if "targets" not in saved and not self._is_open(stored):
+            _complete_form(saved, stored)
         for index, parent in enumerate(stored.get("cascadeParentIds") or []):
             parents = saved.get("cascadeParentIds") or []
             if parent in self._hidden_ids and parent not in parents:
