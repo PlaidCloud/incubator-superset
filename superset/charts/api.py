@@ -311,26 +311,21 @@ class ChartRestApi(BaseSupersetModelRestApi):
         try:
             dash = ChartDAO.get_by_id_or_uuid(id_or_uuid)
             result = self.chart_get_response_schema.dump(dash)
-            visible_ids = DashboardDAO.ids_visible_to_user(
-                [dashboard.id for dashboard in dash.dashboards]
-            )
-            # Every id stays: a save sends them back, and takes the chart off a
-            # dashboard whose id is missing
-            result["dashboards"] = [
-                {"id": dashboard.id, "dashboard_title": dashboard.dashboard_title}
-                if dashboard.id in visible_ids
-                else {"id": dashboard.id}
-                for dashboard in dash.dashboards
-            ]
+            self._leave_out_closed_dashboards([result])
             return self.response(200, result=result)
         except ChartNotFoundError:
             return self.response_404()
 
     def pre_get_list(self, data: dict[str, Any]) -> None:
+        super().pre_get_list(data)
+        self._leave_out_closed_dashboards(
+            [chart for chart in data["result"] if "dashboards" in chart]
+        )
+
+    @staticmethod
+    def _leave_out_closed_dashboards(charts: list[dict[str, Any]]) -> None:
         """Leave out the dashboards the user can't open, and all of them when their
         ids were not asked for: nothing tells which those are."""
-        super().pre_get_list(data)
-        charts = [chart for chart in data["result"] if "dashboards" in chart]
         visible_ids = DashboardDAO.ids_visible_to_user(
             {
                 dashboard["id"]

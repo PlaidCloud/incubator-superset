@@ -1064,13 +1064,56 @@ def test_a_dataset_or_database_names_the_dashboards_the_user_can_open(
 def test_a_chart_names_the_dashboards_the_user_can_open(
     api: Any, chart_on_a_closed_dashboard: None
 ) -> None:
-    """A save sends the ids back, so the others stay without their names."""
-    result = api("get", f"chart/{SALES_CHART}")["result"]["dashboards"]
+    result = api("get", f"chart/{SALES_CHART}")["result"]
 
-    assert sorted(result, key=lambda dashboard: dashboard["id"]) == [
-        {"id": SHARED, "dashboard_title": "Sales and credit"},
-        {"id": 3},
+    assert result["dashboards"] == [
+        {"id": SHARED, "dashboard_title": "Sales and credit"}
     ]
+
+
+def dashboards_of_the_sales_chart() -> set[int]:
+    from superset import db
+    from superset.models.slice import Slice
+
+    db.session.expire_all()
+    chart = db.session.query(Slice).filter_by(id=SALES_CHART).one()
+    return {dashboard.id for dashboard in chart.dashboards}
+
+
+@pytest.mark.parametrize(
+    "sent, kept", [([SHARED], {SHARED, 3}), ([], {3}), ([SHARED, 3], {SHARED, 3})]
+)
+def test_a_chart_stays_on_the_dashboards_its_editor_cannot_open(
+    api: Any,
+    chart_on_a_closed_dashboard: None,
+    caplog: pytest.LogCaptureFixture,
+    sent: list[int],
+    kept: set[int],
+) -> None:
+    caplog.set_level("INFO", "superset.commands.chart.update")
+
+    api("put", f"chart/{SALES_CHART}", json={"dashboards": sent})
+
+    assert dashboards_of_the_sales_chart() == kept
+    assert ("Chart 10 stays on dashboards [3]" in caplog.text) == (3 not in sent)
+
+
+def test_a_chart_leaves_the_dashboards_its_editor_can_open(
+    api: Any, chart_on_a_closed_dashboard: None, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(security_manager, "is_admin", return_value=True)
+
+    api("put", f"chart/{SALES_CHART}", json={"dashboards": []})
+
+    assert dashboards_of_the_sales_chart() == set()
+
+
+def test_a_save_without_dashboards_leaves_them_as_they_are(
+    api: Any, chart_on_a_closed_dashboard: None
+) -> None:
+    api("put", f"chart/{SALES_CHART}", json={"slice_name": "Sales"})
+
+    assert dashboards_of_the_sales_chart() == {SHARED, 3}
 
 
 def test_the_list_of_charts_names_the_dashboards_the_user_can_open(

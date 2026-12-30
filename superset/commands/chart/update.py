@@ -94,6 +94,21 @@ class UpdateChartCommand(UpdateMixin, BaseCommand):
             if unauthorized_dashboard_ids:
                 exceptions.append(DashboardsNotFoundValidationError())
 
+    def _dashboards_the_user_cannot_open(self) -> list[Dashboard]:
+        """
+        The chart's dashboards that no answer names to the user. A request without
+        them doesn't ask to take the chart off them.
+        """
+        assert self._model
+        visible_ids = DashboardDAO.ids_visible_to_user(
+            [dashboard.id for dashboard in self._model.dashboards]
+        )
+        return [
+            dashboard
+            for dashboard in self._model.dashboards
+            if dashboard.id not in visible_ids
+        ]
+
     def validate(self) -> None:  # noqa: C901
         exceptions: list[ValidationError] = []
         dashboard_ids = self._properties.get("dashboards")
@@ -153,7 +168,17 @@ class UpdateChartCommand(UpdateMixin, BaseCommand):
             else:
                 # Then, validate user has access to any NEW dashboard relationships
                 self._validate_new_dashboard_access(dashboards, exceptions)
-            self._properties["dashboards"] = dashboards
+            if kept := [
+                dashboard
+                for dashboard in self._dashboards_the_user_cannot_open()
+                if dashboard not in dashboards
+            ]:
+                logger.info(
+                    "Chart %s stays on dashboards %s: the user can't open them",
+                    self._model_id,
+                    [dashboard.id for dashboard in kept],
+                )
+            self._properties["dashboards"] = [*dashboards, *kept]
 
         if exceptions:
             raise ChartInvalidError(exceptions=exceptions)

@@ -22,7 +22,6 @@ import { ensureIsArray } from '@superset-ui/core';
 import { ChartLinkedDashboard } from 'src/types/Chart';
 import CrossLinks from './CrossLinks';
 
-/** Links to a chart's dashboards. One the user can't open comes without a title. */
 export const DashboardCrossLinks = memo(
   ({
     dashboards,
@@ -33,12 +32,10 @@ export const DashboardCrossLinks = memo(
   }) => {
     const crossLinks = useMemo(
       () =>
-        ensureIsArray(dashboards)
-          .filter((d: ChartLinkedDashboard) => d.dashboard_title)
-          .map((d: ChartLinkedDashboard) => ({
-            title: d.dashboard_title,
-            id: d.id,
-          })),
+        ensureIsArray(dashboards).map((d: ChartLinkedDashboard) => ({
+          title: d.dashboard_title,
+          id: d.id,
+        })),
       [dashboards],
     );
     return <CrossLinks crossLinks={crossLinks} external={external} />;
