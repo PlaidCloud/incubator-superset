@@ -82,6 +82,7 @@ def test_copy_dao_rbac(
     )
     mocker.patch("superset.daos.dashboard.db")
     mocker.patch("superset.daos.dashboard.g", user=None)
+    mocker.patch("superset.security_manager.is_admin", return_value=True)
     mocker.patch("superset.daos.dashboard.Dashboard")
     mocker.patch.object(DashboardDAO, "set_dash_metadata")
 
@@ -99,6 +100,7 @@ def test_copy_dao_inherits_roles(mocker: MockerFixture) -> None:
     mocker.patch("superset.daos.dashboard.security_manager.is_owner", return_value=True)
     mocker.patch("superset.daos.dashboard.db")
     mocker.patch("superset.daos.dashboard.g", user=None)
+    mocker.patch("superset.security_manager.is_admin", return_value=True)
     mocker.patch.object(DashboardDAO, "set_dash_metadata")
     original = _dashboard(["plaid_rls_a", "plaid_rls_b"])
 

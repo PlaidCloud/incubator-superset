@@ -371,10 +371,40 @@ def test_a_chart_without_details_in_the_layout_is_answered_and_saved(
 
     layout["CHART-20"] = {"id": "CHART-20", "type": "CHART"}
     api("put", f"dashboard/{SHARED}", json={"position_json": json.dumps(layout)})
-    assert json.loads(dashboard.position_json)["CHART-20"]["meta"] == {
-        "sliceName": "Limits",
-        "sliceNameOverride": "Limits by customer",
-    }
+    assert json.loads(dashboard.position_json) == layout
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"meta": {"chartId": SALES_CHART}},
+        {"meta": {"chartId": 30}},
+        {"type": "MARKDOWN"},
+        {"meta": {}},
+        {"meta": None},
+    ],
+)
+def test_a_node_that_no_longer_holds_an_unseen_chart_gets_none_of_its_names(
+    api: Any, dashboard: Any, changed: dict[str, Any]
+) -> None:
+    layout = json.loads(api("get", f"dashboard/{SHARED}")["result"]["position_json"])
+    layout["CHART-20"].update(changed)
+
+    api("put", f"dashboard/{SHARED}", json={"position_json": json.dumps(layout)})
+
+    assert json.loads(dashboard.position_json) == layout
+
+
+def test_a_name_the_editor_gives_an_unseen_chart_is_kept(
+    api: Any, dashboard: Any
+) -> None:
+    layout = json.loads(api("get", f"dashboard/{SHARED}")["result"]["position_json"])
+    layout["CHART-20"]["meta"]["sliceNameOverride"] = "Credit"
+
+    api("put", f"dashboard/{SHARED}", json={"position_json": json.dumps(layout)})
+
+    meta = json.loads(dashboard.position_json)["CHART-20"]["meta"]
+    assert (meta["sliceName"], meta["sliceNameOverride"]) == ("Limits", "Credit")
 
 
 def test_a_layout_saved_within_the_metadata_keeps_the_names_too(
@@ -417,24 +447,138 @@ def test_what_an_editor_takes_out_of_what_they_got_is_gone(
     assert "CHART-20" not in json.loads(dashboard.position_json)
 
 
-def test_only_a_filter_the_editor_got_can_be_deleted(api: Any, dashboard: Any) -> None:
+def test_only_a_filter_the_editor_got_can_be_deleted(
+    api: Any, dashboard: Any, caplog: pytest.LogCaptureFixture
+) -> None:
     everything = [item["id"] for item in FILTERS]
 
-    api("put", f"dashboard/{SHARED}/filters", json={"deleted": everything})
+    with caplog.at_level("INFO", logger="superset.dashboards.visible_metadata"):
+        api("put", f"dashboard/{SHARED}/filters", json={"deleted": everything})
 
     saved = ids(stored(dashboard)["native_filter_configuration"])
     assert sorted(saved) == ["by-limit", "excluded", "no-default", "other-tab"]
+    assert (
+        "Dashboard 1 keeps its stored filters "
+        "['by-limit', 'no-default', 'excluded', 'other-tab']" in caplog.text
+    )
+
+
+STUB = control(
+    "by-limit",
+    SALES,
+    "region",
+    customization={"defaultDataMask": default("region", "EMEA")},
+)
+
+
+@pytest.mark.parametrize("sent", [STUB, {"id": "by-limit"}, {**STUB, "targets": []}])
+@pytest.mark.parametrize("path", ["filters", "chart_customizations"])
+def test_a_filter_the_editor_did_not_get_is_not_changed_by_its_id(
+    api: Any,
+    dashboard: Any,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+    sent: dict[str, Any],
+) -> None:
+    with caplog.at_level("INFO", logger="superset.dashboards.visible_metadata"):
+        answer = api("put", f"dashboard/{SHARED}/{path}", json={"modified": [sent]})
+
+    assert "by-limit" not in ids(answer["result"])
+    for key in ("native_filter_configuration", "chart_customization_config"):
+        assert stored(dashboard)[key] == METADATA[key]
+    assert ("['by-limit']" in caplog.text) == (path == "filters")
+
+
+def test_a_filter_the_editor_did_not_get_is_not_added_to_another_list(
+    api: Any, dashboard: Any
+) -> None:
+    dashboard.json_metadata = json.dumps({"native_filter_configuration": FILTERS})
+
+    path = f"dashboard/{SHARED}/chart_customizations"
+    api("put", path, json={"modified": [STUB]})
+
+    assert stored(dashboard) == {
+        "native_filter_configuration": FILTERS,
+        "chart_customization_config": [],
+    }
+
+
+def test_a_page_cannot_replace_a_filter_the_editor_did_not_get(
+    api: Any, dashboard: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    metadata = json.loads(api("get", f"dashboard/{SHARED}")["result"]["json_metadata"])
+    metadata["native_filter_configuration"] += [STUB, {**STUB, "name": "Twice"}]
+
+    with caplog.at_level("INFO", logger="superset.dashboards.visible_metadata"):
+        answer = api(
+            "put",
+            f"dashboard/{SHARED}",
+            json={"json_metadata": json.dumps(metadata)},
+        )
+
+    answered = json.loads(answer["result"]["json_metadata"])
+    assert ids(answered["native_filter_configuration"]) == SEEN
+    saved = stored(dashboard)["native_filter_configuration"]
+    assert saved == METADATA["native_filter_configuration"]
+    assert "['by-limit']" in caplog.text
+
+
+def test_an_ordinary_save_logs_no_kept_filter(
+    api: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    metadata = api("get", f"dashboard/{SHARED}")["result"]["json_metadata"]
+
+    with caplog.at_level("INFO", logger="superset.dashboards.visible_metadata"):
+        api("put", f"dashboard/{SHARED}", json={"json_metadata": metadata})
+        api("put", f"dashboard/{SHARED}/filters", json={"modified": [FILTERS[1]]})
+
+    assert "keeps its stored filters" not in caplog.text
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_a_copy_keeps_the_names_of_charts_its_maker_does_not_see(
+    api: Any, dashboard: Any, duplicate: bool
+) -> None:
+    from superset import db
+    from superset.models.dashboard import Dashboard
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+    metadata = json.loads(result["json_metadata"])
+    metadata["positions"] = json.loads(result["position_json"])
+
+    copied = api(
+        "post",
+        f"dashboard/{SHARED}/copy/",
+        json={
+            "dashboard_title": "Copy",
+            "duplicate_slices": duplicate,
+            "json_metadata": json.dumps(metadata),
+        },
+    )["result"]
+
+    copy = db.session.get(Dashboard, copied["id"])
+    meta = json.loads(copy.position_json)["CHART-20"]["meta"]
+    assert (meta["sliceName"], meta["sliceNameOverride"]) == (
+        "Limits",
+        "Limits by customer",
+    )
+    assert (meta["chartId"] == CREDIT_CHART) is not duplicate
+    assert stored(copy)["native_filter_configuration"] == FILTERS
 
 
 def test_a_filter_the_editor_starts_to_see_survives_a_save_of_the_older_page(
-    api: Any, dashboard: Any
+    api: Any, dashboard: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     dashboard.json_metadata = json.dumps(
         {"native_filter_configuration": [BY_CREDIT_REGION]}
     )
     page = {"native_filter_configuration": [], "color_scheme": "bnbColors"}
 
-    answer = api("put", f"dashboard/{SHARED}", json={"json_metadata": json.dumps(page)})
+    with caplog.at_level("INFO", logger="superset.dashboards.visible_metadata"):
+        answer = api(
+            "put", f"dashboard/{SHARED}", json={"json_metadata": json.dumps(page)}
+        )
+    assert "['by-credit-region']" in caplog.text
     assert stored(dashboard)["native_filter_configuration"] == [BY_CREDIT_REGION]
     answered = json.loads(answer["result"]["json_metadata"])
     assert answered["native_filter_configuration"] == [SEEN_BY_CREDIT_REGION]
@@ -670,6 +814,19 @@ def test_a_customization_in_the_earlier_format_follows_the_same_rule(
     assert stored(dashboard)["chart_customization_config"] == [earlier]
 
 
+def test_an_older_customization_on_a_dataset_the_viewer_can_read_is_shown_whole(
+    api: Any, dashboard: Any
+) -> None:
+    dataset = f"{SALES}__table"
+    older = {"id": "older", "customization": {"dataset": dataset, **CHOICES}}
+    metadata = {"chart_customization_config": [older]}
+    dashboard.json_metadata = json.dumps(metadata)
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+
+    assert json.loads(result["json_metadata"]) == metadata
+
+
 def test_an_earlier_customization_saved_in_the_current_format_stays_closed(
     api: Any, dashboard: Any
 ) -> None:
@@ -722,6 +879,52 @@ def test_a_dashboard_without_filters_or_layout_is_answered_and_saved(
     assert stored(dashboard)["color_scheme"] == "a"
 
 
+@pytest.mark.parametrize("dataset_id", ["orders", "3.5", [CREDIT]])
+def test_a_filter_on_what_is_no_dataset_id_is_withheld(
+    api: Any, dashboard: Any, dataset_id: Any
+) -> None:
+    broken = {
+        **BY_LIMIT,
+        "scope": {"rootPath": []},
+        "targets": [None, {"datasetId": dataset_id}],
+    }
+    dashboard.json_metadata = json.dumps({"native_filter_configuration": [broken]})
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+
+    assert json.loads(result["json_metadata"]) == {"native_filter_configuration": []}
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_filter_without_a_column_acts_on_every_chart_in_its_scope(
+    api: Any, dashboard: Any, seen: bool
+) -> None:
+    scope = {"rootPath": ["TAB-sales" if seen else "TAB-credit"], "excluded": []}
+    whole = {**BY_LIMIT, "scope": scope, "targets": [{"datasetId": CREDIT}]}
+    dashboard.json_metadata = json.dumps({"native_filter_configuration": [whole]})
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+
+    filters = json.loads(result["json_metadata"])["native_filter_configuration"]
+    assert ids(filters) == (["by-limit"] if seen else [])
+
+
+def test_a_save_without_a_list_of_filters_keeps_those_on_closed_datasets(
+    api: Any, dashboard: Any
+) -> None:
+    api("put", f"dashboard/{SHARED}", json={"json_metadata": '{"color_scheme": "a"}'})
+
+    saved = stored(dashboard)
+    assert sorted(ids(saved["native_filter_configuration"])) == [
+        "by-credit-region",
+        "by-limit",
+        "excluded",
+        "no-default",
+        "other-tab",
+    ]
+    assert ids(saved["chart_customization_config"]) == ["group-by"]
+
+
 @pytest.mark.parametrize("metadata", ["null", json.dumps(METADATA)])
 def test_a_layout_of_null_is_answered(api: Any, dashboard: Any, metadata: str) -> None:
     dashboard.json_metadata, dashboard.position_json = metadata, "null"
@@ -730,6 +933,12 @@ def test_a_layout_of_null_is_answered(api: Any, dashboard: Any, metadata: str) -
 
     assert result["position_json"] == "null"
     assert "by-limit" not in result["json_metadata"]
+
+
+def test_a_layout_of_null_is_saved(api: Any, dashboard: Any) -> None:
+    api("put", f"dashboard/{SHARED}", json={"position_json": "null"})
+
+    assert not json.loads(dashboard.position_json)
 
 
 @pytest.mark.parametrize(
@@ -812,10 +1021,9 @@ def test_a_dataset_or_database_names_the_dashboards_the_user_can_open(
     result = api("get", path)["dashboards"]
 
     assert result["count"] == 2
-    [named] = result["result"]
-    assert named["title"] == "Sales and credit"
-    metadata = json.loads(named["json_metadata"])
-    assert ids(metadata["native_filter_configuration"]) == SEEN
+    assert result["result"] == [
+        {"id": SHARED, "slug": None, "title": "Sales and credit"}
+    ]
 
 
 def test_a_chart_names_the_dashboards_the_user_can_open(
@@ -824,12 +1032,10 @@ def test_a_chart_names_the_dashboards_the_user_can_open(
     """A save sends the ids back, so the others stay without their names."""
     result = api("get", f"chart/{SALES_CHART}")["result"]["dashboards"]
 
-    named = {dashboard.pop("id"): dashboard for dashboard in result}
-    assert named.keys() == {SHARED, 3}
-    assert named[3] == {}
-    assert named[SHARED]["dashboard_title"] == "Sales and credit"
-    metadata = json.loads(named[SHARED]["json_metadata"])
-    assert ids(metadata["native_filter_configuration"]) == SEEN
+    assert sorted(result, key=lambda dashboard: dashboard["id"]) == [
+        {"id": SHARED, "dashboard_title": "Sales and credit"},
+        {"id": 3},
+    ]
 
 
 def test_the_list_of_charts_names_the_dashboards_the_user_can_open(

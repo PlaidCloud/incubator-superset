@@ -180,12 +180,14 @@ class DashboardDAO(BaseDAO[Dashboard]):
 
     @staticmethod
     def visible_metadata(dashboard: Dashboard) -> VisibleMetadata:
+        """The dashboard's filters and layout as the current user gets them."""
         return VisibleMetadata(
             dashboard, DashboardDAO.charts_visible_to_user(dashboard)
         )
 
     @classmethod
     def ids_visible_to_user(cls, dashboard_ids: Iterable[int]) -> set[int]:
+        """Those of ``dashboard_ids`` that the current user can open."""
         query = db.session.query(Dashboard.id).filter(Dashboard.id.in_(dashboard_ids))
         return {row.id for row in cls._apply_base_filter(query)}
 
@@ -396,7 +398,11 @@ class DashboardDAO(BaseDAO[Dashboard]):
         dash.dashboard_title = data["dashboard_title"]
         dash.css = data.get("css")
 
-        metadata = json.loads(data["json_metadata"])
+        metadata = json.loads(
+            cls.visible_metadata(original_dash).with_withheld_parts(
+                data["json_metadata"]
+            )
+        )
         old_to_new_slice_ids: dict[int, int] = {}
         if data.get("duplicate_slices"):
             # Duplicating slices as well, mapping old ids to new ones

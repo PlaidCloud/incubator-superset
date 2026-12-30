@@ -841,7 +841,6 @@ class DatasetRestApi(BaseSupersetModelRestApi):
         dashboards = [
             {
                 "id": dashboard.id,
-                "json_metadata": DashboardDAO.visible_metadata(dashboard).json_metadata,
                 "slug": dashboard.slug,
                 "title": dashboard.dashboard_title,
             }

@@ -62,7 +62,7 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
     def run(self) -> Model:
         self.validate()
         assert self._model is not None
-        self._restore_what_the_editor_did_not_get(self._model)
+        self._add_what_the_editor_was_not_shown(self._model)
         self.process_tab_diff()
         self.process_native_filter_diff()
 
@@ -137,12 +137,17 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
 
         self._apply_default_audience(self._model)
 
-    def _restore_what_the_editor_did_not_get(self, model: Dashboard) -> None:
+    def _add_what_the_editor_was_not_shown(self, model: Dashboard) -> None:
+        """Complete the submitted filters and layout before anything reads them."""
         visible = DashboardDAO.visible_metadata(model)
         if json_metadata := self._properties.get("json_metadata"):
-            self._properties["json_metadata"] = visible.restore(json_metadata)
+            self._properties["json_metadata"] = visible.with_withheld_parts(
+                json_metadata
+            )
         if position_json := self._properties.get("position_json"):
-            self._properties["position_json"] = visible.restore_layout(position_json)
+            self._properties["position_json"] = visible.with_withheld_names(
+                position_json
+            )
 
     def _save_controls(
         self,
@@ -154,7 +159,7 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
         assert self._model is not None
         visible = DashboardDAO.visible_metadata(self._model)
         save(self._model, self._properties)
-        self._model.json_metadata = visible.restore(
+        self._model.json_metadata = visible.with_withheld_parts(
             self._model.json_metadata, self._properties.get("deleted") or []
         )
         saved = DashboardDAO.visible_metadata(self._model).json_metadata

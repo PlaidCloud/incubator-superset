@@ -792,7 +792,6 @@ class DatabaseRelatedChart(Schema):
 
 class DatabaseRelatedDashboard(Schema):
     id = fields.Integer()
-    json_metadata = fields.Dict()
     slug = fields.String()
     title = fields.String()
 

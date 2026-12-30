@@ -224,7 +224,6 @@ class DatasetRelatedChart(Schema):
 
 class DatasetRelatedDashboard(Schema):
     id = fields.Integer()
-    json_metadata = fields.Dict()
     slug = fields.String()
     title = fields.String()
 
