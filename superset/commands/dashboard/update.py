@@ -154,7 +154,9 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
         assert self._model is not None
         visible = DashboardDAO.visible_metadata(self._model)
         save(self._model, self._properties)
-        self._model.json_metadata = visible.restore(self._model.json_metadata)
+        self._model.json_metadata = visible.restore(
+            self._model.json_metadata, self._properties.get("deleted") or []
+        )
         saved = DashboardDAO.visible_metadata(self._model).json_metadata
         return json.loads(saved or "{}").get(key, [])
 

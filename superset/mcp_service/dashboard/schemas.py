@@ -737,14 +737,6 @@ def serialize_dashboard_object(dashboard: Any) -> DashboardInfo:
     from superset.daos.dashboard import DashboardDAO
     from superset.mcp_service.utils.url_utils import get_superset_base_url
 
-    # A row of a few columns has no charts to tell which filters may be shown
-    visible = (
-        DashboardDAO.visible_metadata(dashboard)
-        if hasattr(dashboard, "slices")
-        else None
-    )
-    slices = visible.slices if visible else []
-
     # Construct URL from id/slug (the model's @property isn't available on
     # column-only query tuples returned by DAO.list with select_columns)
     dashboard_id = getattr(dashboard, "id", None)
@@ -754,6 +746,18 @@ def serialize_dashboard_object(dashboard: Any) -> DashboardInfo:
         dashboard_url = (
             f"{get_superset_base_url()}/superset/dashboard/{slug or dashboard_id}/"
         )
+
+    model = dashboard
+    if not hasattr(dashboard, "slices"):
+        # A row of chosen columns lacks the charts, which tell what may be shown
+        asked = hasattr(dashboard, "json_metadata") or hasattr(
+            dashboard, "position_json"
+        )
+        model = (
+            DashboardDAO.find_by_id(dashboard_id) if asked and dashboard_id else None
+        )
+    visible = DashboardDAO.visible_metadata(model) if model else None
+    slices = visible.slices if visible else []
 
     json_metadata_str = visible.json_metadata if visible else None
     position_json_str = visible.position_json if visible else None

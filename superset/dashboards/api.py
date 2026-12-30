@@ -1034,6 +1034,11 @@ class DashboardRestApi(CustomTagsOptimizationMixin, BaseSupersetModelRestApi):
         try:
             command = UpdateDashboardCommand(pk, item)
             changed_model = command.run()
+            if "json_metadata" in item:
+                # The page goes on from this answer, so it is what a reload would give
+                item["json_metadata"] = DashboardDAO.visible_metadata(
+                    changed_model
+                ).json_metadata
             last_modified_time = changed_model.changed_on.replace(
                 microsecond=0
             ).timestamp()

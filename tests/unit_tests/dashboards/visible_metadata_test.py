@@ -345,7 +345,8 @@ def test_a_save_keeps_what_the_editor_did_not_get(api: Any, dashboard: Any) -> N
         },
     )
 
-    assert "by-limit" not in json.dumps(answer)
+    answered = json.loads(answer["result"]["json_metadata"])
+    assert ids(answered["native_filter_configuration"]) == SEEN
     assert "Limits by customer" not in json.dumps(answer)
     saved = stored(dashboard)
     assert saved["color_scheme"] == "bnbColors"
@@ -411,8 +412,82 @@ def test_what_an_editor_takes_out_of_what_they_got_is_gone(
     )
 
     saved = ids(stored(dashboard)["native_filter_configuration"])
-    assert sorted(saved) == ["by-limit", "excluded", "no-default", "other-tab"]
+    closed = ["by-credit-region", "by-limit", "excluded", "no-default", "other-tab"]
+    assert sorted(saved) == closed
     assert "CHART-20" not in json.loads(dashboard.position_json)
+
+
+def test_only_a_filter_the_editor_got_can_be_deleted(api: Any, dashboard: Any) -> None:
+    everything = [item["id"] for item in FILTERS]
+
+    api("put", f"dashboard/{SHARED}/filters", json={"deleted": everything})
+
+    saved = ids(stored(dashboard)["native_filter_configuration"])
+    assert sorted(saved) == ["by-limit", "excluded", "no-default", "other-tab"]
+
+
+def test_a_filter_the_editor_starts_to_see_survives_a_save_of_the_older_page(
+    api: Any, dashboard: Any
+) -> None:
+    dashboard.json_metadata = json.dumps(
+        {"native_filter_configuration": [BY_CREDIT_REGION]}
+    )
+    page = {"native_filter_configuration": [], "color_scheme": "bnbColors"}
+
+    answer = api("put", f"dashboard/{SHARED}", json={"json_metadata": json.dumps(page)})
+    assert stored(dashboard)["native_filter_configuration"] == [BY_CREDIT_REGION]
+    answered = json.loads(answer["result"]["json_metadata"])
+    assert answered["native_filter_configuration"] == [SEEN_BY_CREDIT_REGION]
+
+    api("put", f"dashboard/{SHARED}/filters", json={"modified": [], "reordered": ["x"]})
+    assert stored(dashboard)["native_filter_configuration"] == [BY_CREDIT_REGION]
+
+
+@pytest.mark.parametrize(
+    "sent, saved",
+    [
+        (["by-region"], ["by-region", "by-limit"]),
+        ([], ["by-limit"]),
+        (["by-region", "by-limit"], ["by-region", "by-limit"]),
+    ],
+)
+def test_a_child_filter_keeps_a_parent_the_editor_did_not_get(
+    api: Any, dashboard: Any, sent: list[str], saved: list[str]
+) -> None:
+    """The page takes a parent it doesn't have off the filters it saves."""
+    child = control(
+        "child", SALES, "region", cascadeParentIds=["by-region", "by-limit", "time"]
+    )
+    dashboard.json_metadata = json.dumps(
+        {"native_filter_configuration": [*FILTERS, child]}
+    )
+
+    changed = {**child, "cascadeParentIds": sent, "name": "Renamed"}
+    api("put", f"dashboard/{SHARED}/filters", json={"modified": [changed]})
+
+    assert stored(dashboard)["native_filter_configuration"][-1] == {
+        **changed,
+        "cascadeParentIds": saved,
+    }
+
+
+def test_a_chart_the_editor_does_not_see_keeps_its_cross_filter_scope(
+    api: Any, dashboard: Any
+) -> None:
+    """The page builds these for the charts it got."""
+    scopes = {
+        str(chart_id): {"id": chart_id, "crossFilters": {"scope": EVERYWHERE}}
+        for chart_id in (SALES_CHART, CREDIT_CHART, 30)
+    }
+    dashboard.json_metadata = json.dumps({"chart_configuration": scopes})
+    page = {"chart_configuration": {"10": {"id": 10, "crossFilters": {}}}}
+
+    api("put", f"dashboard/{SHARED}", json={"json_metadata": json.dumps(page)})
+
+    assert stored(dashboard)["chart_configuration"] == {
+        "10": {"id": 10, "crossFilters": {}},
+        "20": scopes["20"],
+    }
 
 
 def test_a_save_does_not_stop_reports_on_a_filter_the_editor_did_not_get(
@@ -452,25 +527,60 @@ def test_a_change_of_order_keeps_what_the_editor_did_not_get(
     assert ids(result) == wanted
     saved = stored(dashboard)[key]
     assert [item["id"] for item in saved if item["id"] in wanted] == wanted
-    hidden = [item for item in METADATA[key] if item["id"] not in seen]  # type: ignore[attr-defined]
+    hidden = [item for item in METADATA[key] if item["id"] not in seen]
     assert [item for item in saved if item["id"] not in wanted] == hidden
 
 
 def test_a_changed_filter_keeps_how_its_values_are_listed(
     api: Any, dashboard: Any
 ) -> None:
+    """The page sends every choice, empty where its viewer didn't get one."""
     changed = {**SEEN_BY_CREDIT_REGION, "name": "Region"}
 
     result = api(
         "put",
         f"dashboard/{SHARED}/filters",
-        json={"deleted": [], "modified": [changed], "reordered": []},
+        json={
+            "deleted": [],
+            "modified": [{**changed, "sortMetric": None, "adhoc_filters": []}],
+            "reordered": [],
+        },
     )["result"]
 
     assert changed in result
     assert {**BY_CREDIT_REGION, "name": "Region"} in stored(dashboard)[
         "native_filter_configuration"
     ]
+
+
+def test_an_editor_can_change_how_values_are_listed(api: Any, dashboard: Any) -> None:
+    """All of it on a dataset they read, and what they send on another."""
+    no_choices: dict[str, Any] = {"adhoc_filters": [], "sortMetric": None}
+    on_sales = control("by-region", SALES, "region", **no_choices)
+    on_credit = {**SEEN_BY_CREDIT_REGION, "sortMetric": "margin"}
+
+    api(
+        "put",
+        f"dashboard/{SHARED}/filters",
+        json={"modified": [on_sales, on_credit]},
+    )
+
+    saved = stored(dashboard)["native_filter_configuration"]
+    assert on_sales in saved
+    assert {**BY_CREDIT_REGION, "sortMetric": "margin"} in saved
+
+
+def test_a_filter_moved_to_another_dataset_starts_without_choices(
+    api: Any, dashboard: Any
+) -> None:
+    moved = {
+        **SEEN_BY_CREDIT_REGION,
+        "targets": [{"datasetId": SALES, "column": {"name": "region"}}],
+    }
+
+    api("put", f"dashboard/{SHARED}/filters", json={"modified": [moved]})
+
+    assert moved in stored(dashboard)["native_filter_configuration"]
 
 
 @pytest.mark.parametrize("dataset", [CREDIT, str(CREDIT), {"value": CREDIT}])
@@ -502,7 +612,7 @@ def test_a_customization_in_the_earlier_format_follows_the_same_rule(
     metadata = json.loads(result["json_metadata"])
     if is_shown:
         [shown] = metadata["chart_customization_config"]
-        assert shown["customization"].keys() == earlier["customization"].keys() - {  # type: ignore[attr-defined]
+        assert shown["customization"].keys() == earlier["customization"].keys() - {
             "sortMetric"
         }
     else:
@@ -510,6 +620,41 @@ def test_a_customization_in_the_earlier_format_follows_the_same_rule(
 
     api("put", f"dashboard/{SHARED}", json={"json_metadata": json.dumps(metadata)})
     assert stored(dashboard)["chart_customization_config"] == [earlier]
+
+
+def test_an_earlier_customization_saved_in_the_current_format_stays_closed(
+    api: Any, dashboard: Any
+) -> None:
+    earlier = {
+        "id": "earlier",
+        "customization": {
+            "dataset": CREDIT,
+            "column": "region",
+            "sortMetric": "exposure",
+            "controlValues": {"adhoc_filters": CHOICES["adhoc_filters"]},
+            "defaultDataMask": default("region", "EMEA"),
+        },
+    }
+    dashboard.json_metadata = json.dumps({"chart_customization_config": [earlier]})
+    result = api("get", f"dashboard/{SHARED}")["result"]
+    assert "exposure" not in result["json_metadata"]
+    assert "rating" not in result["json_metadata"]
+    current = control(
+        "earlier",
+        CREDIT,
+        "region",
+        type="CHART_CUSTOMIZATION",
+        defaultDataMask=default("region", "EMEA"),
+        controlValues={"canSelectMultiple": True},
+    )
+
+    [answered] = api(
+        "put", f"dashboard/{SHARED}/chart_customizations", json={"modified": [current]}
+    )["result"]
+
+    assert answered == current
+    [saved] = stored(dashboard)["chart_customization_config"]
+    assert saved == {**current, "controlValues": {"canSelectMultiple": True, **CHOICES}}
 
 
 @pytest.mark.parametrize(
@@ -527,6 +672,16 @@ def test_a_dashboard_without_filters_or_layout_is_answered_and_saved(
     assert result["position_json"] is None
     api("put", f"dashboard/{SHARED}", json={"json_metadata": '{"color_scheme": "a"}'})
     assert stored(dashboard)["color_scheme"] == "a"
+
+
+@pytest.mark.parametrize("metadata", ["null", json.dumps(METADATA)])
+def test_a_layout_of_null_is_answered(api: Any, dashboard: Any, metadata: str) -> None:
+    dashboard.json_metadata, dashboard.position_json = metadata, "null"
+
+    result = api("get", f"dashboard/{SHARED}")["result"]
+
+    assert result["position_json"] == "null"
+    assert "by-limit" not in result["json_metadata"]
 
 
 @pytest.mark.parametrize(
@@ -547,8 +702,17 @@ def test_an_ai_client_gets_the_same_filters(
     assert [item.id for item in info.native_filters] == SEEN
 
 
-def test_an_ai_client_gets_no_filters_with_a_row_that_has_no_charts(
-    mocker: MockerFixture,
+@pytest.mark.parametrize(
+    "row, seen",
+    [
+        ({"id": SHARED, "json_metadata": json.dumps(METADATA)}, SEEN),
+        ({"id": SHARED, "position_json": json.dumps(LAYOUT)}, SEEN),
+        ({"id": SHARED}, []),
+        ({"json_metadata": json.dumps(METADATA)}, []),
+    ],
+)
+def test_an_ai_client_gets_the_same_filters_with_a_row_of_chosen_columns(
+    dashboard: Any, mocker: MockerFixture, row: dict[str, Any], seen: list[str]
 ) -> None:
     from types import SimpleNamespace
 
@@ -558,12 +722,11 @@ def test_an_ai_client_gets_no_filters_with_a_row_that_has_no_charts(
         "superset.mcp_service.utils.url_utils.get_superset_base_url",
         return_value="http://localhost",
     )
-    row = SimpleNamespace(id=SHARED, slug=None, json_metadata=json.dumps(METADATA))
 
-    info = serialize_dashboard_object(row)
+    info = serialize_dashboard_object(SimpleNamespace(**row))
 
-    assert info.id == SHARED
-    assert info.native_filters == []
+    assert info.id == row.get("id")
+    assert [item.id for item in info.native_filters] == seen
 
 
 def test_explore_names_the_dashboards_the_user_can_open(

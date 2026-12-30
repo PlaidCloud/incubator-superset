@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from functools import cached_property
 from typing import Any, TYPE_CHECKING
 
@@ -38,11 +39,11 @@ NESTED_CHOICES = ("controlValues", "customization")
 
 
 def _dataset_ids(control: dict[str, Any]) -> set[int]:
-    if earlier := control.get("customization"):
-        dataset = earlier.get("dataset")
-        ids = [dataset.get("value") if isinstance(dataset, dict) else dataset]
-    else:
-        ids = [target.get("datasetId") for target in control.get("targets") or []]
+    earlier = (control.get("customization") or {}).get("dataset")
+    ids = [
+        earlier.get("value") if isinstance(earlier, dict) else earlier,
+        *(target.get("datasetId") for target in control.get("targets") or []),
+    ]
     return {int(dataset_id) for dataset_id in ids if dataset_id}
 
 
@@ -64,23 +65,39 @@ def _applies_a_default(control: dict[str, Any]) -> bool:
     )
 
 
+def _choices(control: dict[str, Any]) -> dict[str, Any]:
+    """How the control's own list of values is built."""
+    choices = {key: control[key] for key in CHOICES if key in control}
+    for part in NESTED_CHOICES:
+        if control.get(part) and (nested := _choices(control[part])):
+            choices[part] = nested
+    return choices
+
+
 def _without_choices(control: dict[str, Any]) -> dict[str, Any]:
-    """The control without how its own list of values is built."""
     kept = {key: value for key, value in control.items() if key not in CHOICES}
     for part in NESTED_CHOICES:
         if kept.get(part):
-            kept[part] = {k: v for k, v in kept[part].items() if k not in CHOICES}
+            kept[part] = _without_choices(kept[part])
     return kept
 
 
-def _put_choices_back(control: dict[str, Any], stored: dict[str, Any]) -> None:
-    for key in CHOICES:
-        if key in stored:
-            control.setdefault(key, stored[key])
-    for part in NESTED_CHOICES:
-        for key in CHOICES:
-            if key in (stored.get(part) or {}):
-                control[part] = {key: stored[part][key], **(control.get(part) or {})}
+def _in_current_format(choices: dict[str, Any]) -> dict[str, Any]:
+    """The choices of an earlier customization, where the page puts them on a save."""
+    earlier = dict(choices.get("customization") or {})
+    control_values = earlier.pop("controlValues", {})
+    return {"controlValues": {**earlier, **control_values}}
+
+
+def _put_choices_back(control: dict[str, Any], choices: dict[str, Any]) -> None:
+    """Put ``choices`` where the control has none: the page sends an empty value for
+    one its viewer didn't get."""
+    for key, value in choices.items():
+        if key in NESTED_CHOICES:
+            control[key] = control.get(key) or {}
+            _put_choices_back(control[key], value)
+        elif not control.get(key):
+            control[key] = value
 
 
 class VisibleMetadata:
@@ -93,7 +110,10 @@ class VisibleMetadata:
     own list of values is built is left out.
 
     ``restore`` and ``restore_layout`` put what was left out back into what the same
-    viewer saves. Take the instance before the dashboard is changed.
+    viewer saves. Take the instance before the dashboard is changed. A page may be
+    older than what its viewer sees now, so a control on a closed dataset that is
+    missing from a save is put back, unless the viewer sees it and it is in
+    ``deleted``.
     """
 
     def __init__(self, dashboard: Dashboard, slices: list[Slice]) -> None:
@@ -152,20 +172,25 @@ class VisibleMetadata:
     def charts(self) -> list[str]:
         return [chart.chart for chart in self.slices]
 
-    def restore(self, json_metadata: str) -> str:
+    def restore(self, json_metadata: str, deleted: Collection[str] = ()) -> str:
         if security_manager.is_admin():
             return json_metadata
         saved = json.loads(json_metadata)
         for key in CONTROL_LISTS:
             controls = {control.get("id"): control for control in saved.get(key) or []}
             for index, stored in enumerate(self._stored.get(key) or []):
-                if self._is_open(stored):
-                    continue
                 if saved_control := controls.get(stored.get("id")):
-                    _put_choices_back(saved_control, stored)
-                elif not self._is_shown(stored):
+                    self._restore_control(saved_control, stored)
+                elif not self._is_open(stored) and not (
+                    stored.get("id") in deleted and self._is_shown(stored)
+                ):
                     saved[key] = saved.get(key) or []
                     saved[key].insert(index, stored)
+        if scopes := self._cross_filters_of_unseen_charts:
+            saved["chart_configuration"] = {
+                **scopes,
+                **(saved.get("chart_configuration") or {}),
+            }
         if positions := saved.get("positions"):
             self._put_names_back(positions)
         return json.dumps(saved)
@@ -176,6 +201,19 @@ class VisibleMetadata:
         layout = json.loads(position_json)
         self._put_names_back(layout)
         return json.dumps(layout)
+
+    def _restore_control(self, saved: dict[str, Any], stored: dict[str, Any]) -> None:
+        for index, parent in enumerate(stored.get("cascadeParentIds") or []):
+            parents = saved.get("cascadeParentIds") or []
+            if parent in self._hidden_ids and parent not in parents:
+                parents.insert(index, parent)
+                saved["cascadeParentIds"] = parents
+        if self._is_open(stored) or _dataset_ids(saved) != _dataset_ids(stored):
+            return
+        choices = _choices(stored)
+        if stored.get("customization") and not saved.get("customization"):
+            choices = _in_current_format(choices)
+        _put_choices_back(saved, choices)
 
     def _put_names_back(self, layout: dict[str, Any]) -> None:
         for node_id, node in self._layout.items():
@@ -189,7 +227,27 @@ class VisibleMetadata:
 
     @cached_property
     def _layout(self) -> dict[str, Any]:
-        return json.loads(self._position_json or "{}")
+        return json.loads(self._position_json or "{}") or {}
+
+    @cached_property
+    def _hidden_ids(self) -> set[str | None]:
+        return {
+            control.get("id")
+            for key in CONTROL_LISTS
+            for control in self._stored.get(key) or []
+            if not self._is_shown(control)
+        }
+
+    @cached_property
+    def _cross_filters_of_unseen_charts(self) -> dict[str, Any]:
+        """The page saves these only for the charts it got."""
+        unseen = {
+            str(node["meta"].get("chartId"))
+            for node in self._layout.values()
+            if self._is_unseen_chart(node)
+        }
+        settings = self._stored.get("chart_configuration") or {}
+        return {k: value for k, value in settings.items() if k in unseen}
 
     def _is_unseen_chart(self, node: Any) -> bool:
         return (
