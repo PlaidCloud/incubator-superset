@@ -78,6 +78,8 @@ from superset.commands.importers.exceptions import (
 )
 from superset.commands.importers.v1.utils import get_contents_from_bundle
 from superset.constants import MODEL_API_RW_METHOD_PERMISSION_MAP, RouteMethod
+from superset.daos.chart import ChartDAO
+from superset.daos.dashboard import DashboardDAO
 from superset.daos.database import DatabaseDAO
 from superset.databases.decorators import check_table_access
 from superset.databases.filters import DatabaseFilter, DatabaseUploadEnabledFilter
@@ -1322,22 +1324,26 @@ class DatabaseRestApi(BaseSupersetModelRestApi):
         if not database:
             return self.response_404()
         data = DatabaseDAO.get_related_objects(pk)
+        visible_charts = ChartDAO.find_by_ids([chart.id for chart in data["charts"]])
         charts = [
             {
                 "id": chart.id,
                 "slice_name": chart.slice_name,
                 "viz_type": chart.viz_type,
             }
-            for chart in data["charts"]
+            for chart in visible_charts
         ]
+        visible_ids = DashboardDAO.ids_visible_to_user(
+            [dashboard.id for dashboard in data["dashboards"]]
+        )
         dashboards = [
             {
                 "id": dashboard.id,
-                "json_metadata": dashboard.json_metadata,
                 "slug": dashboard.slug,
                 "title": dashboard.dashboard_title,
             }
             for dashboard in data["dashboards"]
+            if dashboard.id in visible_ids
         ]
         sqllab_tab_states = [
             {"id": tab_state.id, "label": tab_state.label, "active": tab_state.active}
@@ -1345,8 +1351,8 @@ class DatabaseRestApi(BaseSupersetModelRestApi):
         ]
         return self.response(
             200,
-            charts={"count": len(charts), "result": charts},
-            dashboards={"count": len(dashboards), "result": dashboards},
+            charts={"count": len(data["charts"]), "result": charts},
+            dashboards={"count": len(data["dashboards"]), "result": dashboards},
             sqllab_tab_states={
                 "count": len(sqllab_tab_states),
                 "result": sqllab_tab_states,

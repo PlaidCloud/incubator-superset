@@ -662,7 +662,8 @@ def dashboard_serializer(dashboard: "Dashboard") -> DashboardInfo:
     from superset.daos.dashboard import DashboardDAO
     from superset.mcp_service.utils.url_utils import get_superset_base_url
 
-    slices = DashboardDAO.charts_visible_to_user(dashboard)
+    visible = DashboardDAO.visible_metadata(dashboard)
+    slices = visible.slices
     base_url = get_superset_base_url()
     relative_url = dashboard.url  # e.g. "/superset/dashboard/{slug_or_id}/"
     absolute_url = f"{base_url}{relative_url}" if relative_url else None
@@ -691,15 +692,10 @@ def dashboard_serializer(dashboard: "Dashboard") -> DashboardInfo:
         created_on_humanized=dashboard.created_on_humanized,
         changed_on_humanized=dashboard.changed_on_humanized,
         chart_count=len(slices),
-        native_filters=_extract_native_filters(
-            getattr(dashboard, "json_metadata", None)
-        ),
-        cross_filters_enabled=_extract_cross_filters_enabled(
-            getattr(dashboard, "json_metadata", None)
-        ),
+        native_filters=_extract_native_filters(visible.json_metadata),
+        cross_filters_enabled=_extract_cross_filters_enabled(visible.json_metadata),
         omitted_fields=_build_omitted_fields(
-            getattr(dashboard, "json_metadata", None),
-            getattr(dashboard, "position_json", None),
+            visible.json_metadata, visible.position_json
         ),
         owners=[
             info
@@ -741,12 +737,6 @@ def serialize_dashboard_object(dashboard: Any) -> DashboardInfo:
     from superset.daos.dashboard import DashboardDAO
     from superset.mcp_service.utils.url_utils import get_superset_base_url
 
-    slices = (
-        DashboardDAO.charts_visible_to_user(dashboard)
-        if getattr(dashboard, "slices", None)
-        else []
-    )
-
     # Construct URL from id/slug (the model's @property isn't available on
     # column-only query tuples returned by DAO.list with select_columns)
     dashboard_id = getattr(dashboard, "id", None)
@@ -757,8 +747,20 @@ def serialize_dashboard_object(dashboard: Any) -> DashboardInfo:
             f"{get_superset_base_url()}/superset/dashboard/{slug or dashboard_id}/"
         )
 
-    json_metadata_str = getattr(dashboard, "json_metadata", None)
-    position_json_str = getattr(dashboard, "position_json", None)
+    model = dashboard
+    if not hasattr(dashboard, "slices"):
+        # A row of chosen columns lacks the charts, which tell what may be shown
+        asked = hasattr(dashboard, "json_metadata") or hasattr(
+            dashboard, "position_json"
+        )
+        model = (
+            DashboardDAO.find_by_id(dashboard_id) if asked and dashboard_id else None
+        )
+    visible = DashboardDAO.visible_metadata(model) if model else None
+    slices = visible.slices if visible else []
+
+    json_metadata_str = visible.json_metadata if visible else None
+    position_json_str = visible.position_json if visible else None
 
     return DashboardInfo(
         id=dashboard_id,

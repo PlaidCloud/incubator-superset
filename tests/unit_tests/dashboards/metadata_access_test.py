@@ -50,6 +50,7 @@ def sm(mocker: MockerFixture) -> Any:
     )
     mocker.patch("superset.models.dashboard.security_manager", manager)
     mocker.patch("superset.daos.dashboard.security_manager", manager)
+    mocker.patch("superset.dashboards.visible_metadata.security_manager", manager)
     return manager
 
 
@@ -114,6 +115,7 @@ def test_mcp_dashboard_serializer_drops_inaccessible_chart(
         chart.description = None
     dashboard.id = 1
     dashboard.slug = "d"
+    dashboard.json_metadata = dashboard.position_json = None
     info = serialize_dashboard_object(dashboard)
     assert [c.id for c in info.charts] == [10]
     assert info.chart_count == 1

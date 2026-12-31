@@ -80,6 +80,7 @@ from superset.commands.importers.exceptions import (
 from superset.commands.importers.v1.utils import get_contents_from_bundle
 from superset.constants import MODEL_API_RW_METHOD_PERMISSION_MAP, RouteMethod
 from superset.daos.chart import ChartDAO
+from superset.daos.dashboard import DashboardDAO
 from superset.exceptions import ScreenshotImageNotAvailableException
 from superset.extensions import event_logger
 from superset.models.dashboard import Dashboard
@@ -310,34 +311,67 @@ class ChartRestApi(BaseSupersetModelRestApi):
         try:
             dash = ChartDAO.get_by_id_or_uuid(id_or_uuid)
             result = self.chart_get_response_schema.dump(dash)
+            self._leave_out_closed_dashboards([result])
             return self.response(200, result=result)
         except ChartNotFoundError:
             return self.response_404()
 
+    def pre_get_list(self, data: dict[str, Any]) -> None:
+        super().pre_get_list(data)
+        self._leave_out_closed_dashboards(
+            [chart for chart in data["result"] if "dashboards" in chart]
+        )
+
+    @staticmethod
+    def _leave_out_closed_dashboards(charts: list[dict[str, Any]]) -> None:
+        """Leave out the dashboards the user can't open, and all of them when their
+        ids were not asked for: nothing tells which those are."""
+        visible_ids = DashboardDAO.ids_visible_to_user(
+            {
+                dashboard["id"]
+                for chart in charts
+                for dashboard in chart["dashboards"]
+                if "id" in dashboard
+            }
+        )
+        for chart in charts:
+            chart["dashboards"] = [
+                dashboard
+                for dashboard in chart["dashboards"]
+                if dashboard.get("id") in visible_ids
+            ]
 
     def pre_get(self, data: dict[str, Any]) -> None:
         # Mutate response before it's sent,
         # to add dashboard owners as chart owners
         response = data
-        if 'owners' in response['result']:
-            owners = response['result']['owners']
-            if 'dashboards' in response['result']:
-                dashboards = response['result']['dashboards']
-                dashboard_ids = [dsb['id'] for dsb in dashboards]
-                full_dashboards = self.appbuilder.session.query(Dashboard).filter(Dashboard.id.in_(dashboard_ids))
+        if "owners" in response["result"]:
+            owners = response["result"]["owners"]
+            if "dashboards" in response["result"]:
+                dashboards = response["result"]["dashboards"]
+                dashboard_ids = [dsb["id"] for dsb in dashboards]
+                full_dashboards = self.appbuilder.session.query(Dashboard).filter(
+                    Dashboard.id.in_(dashboard_ids)
+                )
             else:
-                chart = self.appbuilder.session.query(Slice).filter(Slice.id == response['id']).one()
+                chart = (
+                    self.appbuilder.session.query(Slice)
+                    .filter(Slice.id == response["id"])
+                    .one()
+                )
                 full_dashboards = chart.dashboards
-            owner_ids = set(o['id'] for o in owners)
+            owner_ids = {o["id"] for o in owners}
             for dashboard in full_dashboards:
                 for dashboard_owner in dashboard.owners:
                     if dashboard_owner.id not in owner_ids:
                         owner_ids.add(dashboard_owner.id)
-                        owners.append({
-                            'id': dashboard_owner.id,
-                            'first_name': dashboard_owner.first_name,
-                            'last_name': dashboard_owner.last_name,
-                        })
+                        owners.append(
+                            {
+                                "id": dashboard_owner.id,
+                                "first_name": dashboard_owner.first_name,
+                                "last_name": dashboard_owner.last_name,
+                            }
+                        )
 
     @expose("/", methods=("POST",))
     @protect()

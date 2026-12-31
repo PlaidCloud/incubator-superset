@@ -72,9 +72,10 @@ class TestDashboardDAO(SupersetTestCase):
             db.session.commit()
 
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
+    @patch("superset.security.manager.g")
     @patch("superset.daos.dashboard.g")
-    def test_copy_dashboard(self, mock_g):
-        mock_g.user = security_manager.find_user("admin")
+    def test_copy_dashboard(self, mock_g, mock_sm_g):
+        mock_g.user = mock_sm_g.user = security_manager.find_user("admin")
         original_dash = (
             db.session.query(Dashboard).filter_by(slug="world_health").first()
         )
@@ -98,9 +99,10 @@ class TestDashboardDAO(SupersetTestCase):
         db.session.commit()
 
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
+    @patch("superset.security.manager.g")
     @patch("superset.daos.dashboard.g")
-    def test_copy_dashboard_copies_native_filters(self, mock_g):
-        mock_g.user = security_manager.find_user("admin")
+    def test_copy_dashboard_copies_native_filters(self, mock_g, mock_sm_g):
+        mock_g.user = mock_sm_g.user = security_manager.find_user("admin")
         original_dash = (
             db.session.query(Dashboard).filter_by(slug="world_health").first()
         )
@@ -124,9 +126,10 @@ class TestDashboardDAO(SupersetTestCase):
         db.session.commit()
 
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
+    @patch("superset.security.manager.g")
     @patch("superset.daos.dashboard.g")
-    def test_copy_dashboard_duplicate_slices(self, mock_g):
-        mock_g.user = security_manager.find_user("admin")
+    def test_copy_dashboard_duplicate_slices(self, mock_g, mock_sm_g):
+        mock_g.user = mock_sm_g.user = security_manager.find_user("admin")
         original_dash = (
             db.session.query(Dashboard).filter_by(slug="world_health").first()
         )

@@ -31,6 +31,7 @@ from superset.commands.explore.form_data.parameters import (
 from superset.commands.explore.parameters import CommandParameters
 from superset.commands.explore.permalink.get import GetExplorePermalinkCommand
 from superset.connectors.sqla.models import BaseDatasource, SqlaTable
+from superset.daos.dashboard import DashboardDAO
 from superset.daos.datasource import DatasourceDAO
 from superset.daos.exceptions import DatasourceNotFound
 from superset.exceptions import SupersetException
@@ -156,6 +157,9 @@ class GetExploreCommand(BaseCommand, ABC):
         metadata = None
 
         if slc:
+            visible_ids = DashboardDAO.ids_visible_to_user(
+                [dashboard.id for dashboard in slc.dashboards]
+            )
             metadata = {
                 "created_on_humanized": slc.created_on_humanized,
                 "changed_on_humanized": slc.changed_on_humanized,
@@ -163,6 +167,7 @@ class GetExploreCommand(BaseCommand, ABC):
                 "dashboards": [
                     {"id": dashboard.id, "dashboard_title": dashboard.dashboard_title}
                     for dashboard in slc.dashboards
+                    if dashboard.id in visible_ids
                 ],
             }
             if slc.created_by:

@@ -835,19 +835,22 @@ class DatasetRestApi(BaseSupersetModelRestApi):
             }
             for chart in data["charts"]
         ]
+        visible_ids = DashboardDAO.ids_visible_to_user(
+            [dashboard.id for dashboard in data["dashboards"]]
+        )
         dashboards = [
             {
                 "id": dashboard.id,
-                "json_metadata": dashboard.json_metadata,
                 "slug": dashboard.slug,
                 "title": dashboard.dashboard_title,
             }
             for dashboard in data["dashboards"]
+            if dashboard.id in visible_ids
         ]
         return self.response(
             200,
             charts={"count": len(charts), "result": charts},
-            dashboards={"count": len(dashboards), "result": dashboards},
+            dashboards={"count": len(data["dashboards"]), "result": dashboards},
         )
 
     @expose("/", methods=("DELETE",))

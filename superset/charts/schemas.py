@@ -1679,7 +1679,6 @@ class UserSchema(Schema):
 class DashboardSchema(Schema):
     id = fields.Int()
     dashboard_title = fields.String()
-    json_metadata = fields.String()
 
 
 class ChartGetResponseSchema(Schema):
